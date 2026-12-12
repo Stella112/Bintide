@@ -250,7 +250,7 @@ A position is one pool's share tokens at one address, id `<pool id>:<owner>`. Th
 
 ## 13. Range Cover: on-chain parametric cover (phase 6, decisions D-28 to D-33)
 
-**Status: proposed, awaiting the team's approval.** On-chain parametric cover pays from a formula the contract computes. It is not insurance, it is not audited, and nothing here is called safe.
+**Status: approved by the team on 2026-12-12, including shipping with the TESTNET FIXTURE price feed (D-28).** On-chain parametric cover pays from a formula the contract computes. It is not insurance, it is not audited, and nothing here is called safe.
 
 ### 13.1 Price source (D-28)
 
@@ -289,7 +289,7 @@ At the `cover_policy` validator, holding the policy NFT and the covered share to
 | `premium`, `rule_version` | paid premium; the pricing rule's version (1) |
 | `state` | `Active` or `Held { since }` |
 
-**Buy.** The owner locks the shares in a new policy UTxO, mints one policy NFT (name: the hash of the spent cover-pool UTxO's reference, so it is unique), and pays `premium >= premium(...)` (§7, D-11) into the cover pool through Underwrite. The premium's inputs come from the chain: width and distance from the positions and the pool's active index, utilisation from the cover pool, term from the validity interval.
+**Buy.** The policy's `entry_base` and `entry_quote` must equal what the locked shares redeem at purchase, computed on chain from the referenced pool state and bins (V-11), so the hold value cannot be inflated. The owner locks the shares in a new policy UTxO, mints one policy NFT (name: the hash of the spent cover-pool UTxO's reference, so it is unique), and pays `premium >= premium(...)` (§7, D-11) into the cover pool through Underwrite. The premium's inputs come from the chain: width and distance from the positions and the pool's active index, utilisation from the cover pool, term from the validity interval.
 
 **Settle (close).** The owner at any time, or anyone after `term_end` (D-30). The transaction references the pool state, every covered bin, the price feed and the observation. It computes:
 

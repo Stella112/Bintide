@@ -36,7 +36,7 @@ pub fn now(tx: Transaction, max_window_ms: Int) -> Int {
 }
 
 /// The pool state among the reference inputs, found by the pool NFT (O-3).
-fn pool_state(refs: List<Input>, pool_id: PolicyId) -> (PoolConfig, Int, ByteArray) {
+pub fn pool_state(refs: List<Input>, pool_id: PolicyId) -> (PoolConfig, Int, ByteArray) {
   expect Some(input) =
     list.find(
       refs,

@@ -119,3 +119,68 @@ pub type CreateObservation {
 pub type UpdateObservation {
   Update { out_ix: Int }
 }
+
+// ------------------------------------------------------------ Range Cover
+
+/// One covered bin of a policy: its index and the shares locked.
+pub type CoveredBin {
+  index: Int,
+  shares: Int,
+}
+
+pub type PolicyState {
+  Active
+  Held { since: Int }
+}
+
+/// Datums at the `cover` script address (DESIGN §13).
+pub type CoverDatum {
+  /// The cover pool: underwriter capital is its lovelace less the rent.
+  CoverPool { total_shares: Int, reserved: Int }
+  Policy {
+    owner: ByteArray,
+    positions: List<CoveredBin>,
+    entry_base: Int,
+    entry_quote: Int,
+    cap: Int,
+    cover_bps: Int,
+    deductible: Int,
+    term_end: Int,
+    premium: Int,
+    rule_version: Int,
+    state: PolicyState,
+  }
+}
+
+pub type CoverMint {
+  CreateCoverPool { out_ix: Int }
+  /// Underwriter shares and policy NFTs: allowed only while the cover pool is
+  /// spent, whose spend path fixes exactly what is minted.
+  CoverDelegated
+}
+
+pub type CoverAction {
+  UnderwriterDeposit { pool_out: Int }
+  UnderwriterWithdraw { pool_out: Int }
+  Underwrite { pool_out: Int, policy_out: Int }
+  SettlePolicy { pool_out: Int, owner_out: Int, feed_ix: Int }
+  HoldPolicy { policy_out: Int, feed_ix: Int }
+}
+
+/// The cover contract's fixed parameters (decisions D-28 to D-33).
+pub type CoverParams {
+  pool_id: PolicyId,
+  observation_hash: ByteArray,
+  feed_key: ByteArray,
+  max_price_age_ms: Int,
+  max_window_ms: Int,
+  max_total_cover: Int,
+  r0: Int,
+  kt: Int,
+  ku: Int,
+  kw: Int,
+  kd: Int,
+  divergence_bps: Int,
+  depth_floor: Int,
+  grace_ms: Int,
+}

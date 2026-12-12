@@ -54,7 +54,7 @@ Section references are to `docs/DESIGN.md`.
 | O-5 | The observation continues at the same address with the same value; the datum's `pool_id` never changes | `observation` | `update_moves_value_rejected`, `update_redirected_rejected`, `update_changes_pool_rejected`, `update_fake_observation_rejected` |
 | O-6 | The NFT is minted once, by spending `seed`, into one output at the validator's own address with no stake credential and `cumulative = 0` | `observation` (mint) | `create_observation_accepted`, `create_observation_without_seed_rejected`, `create_observation_nonzero_cumulative_rejected`, `create_observation_two_nfts_rejected`, `create_observation_with_stake_credential_rejected`, `create_observation_elsewhere_rejected` |
 
-## Range Cover contracts (phase 6, DESIGN §13; proposed)
+## Range Cover contracts (phase 6, DESIGN §13; approved 2026-12-12)
 
 | ID | Invariant | Enforced by | Planned test(s) |
 |---|---|---|---|
@@ -67,6 +67,7 @@ Section references are to `docs/DESIGN.md`.
 | V-7 | Underwriters cannot withdraw capital that backs active policies: `capital after >= reserved` | `cover_pool` | `withdraw_reserved_capital_rejected`, `withdraw_free_capital_accepted` |
 | V-8 | A purchase pays at least the premium formula's result, and keeps `reserved <= capital` and `reserved <= max_total_cover` | `cover_pool`, `cover_policy` | `premium_below_formula_rejected`, `cover_over_capacity_rejected` |
 | V-9 | No underwriter or admin key, and no pause, can block a valid settlement | `cover_pool` | `settle_needs_no_underwriter_signature`, `settle_while_paused_accepted` |
+| V-11 | A policy's `entry_base` and `entry_quote` equal what its locked shares redeem at purchase, computed on chain from the bins, so a buyer cannot state an inflated starting value (found while implementing; strictly tightens the approved design) | `cover` | `entry_inflated_rejected`, `buy_accepted` |
 | V-10 | Underwriter shares are minted and burnt only with the matching change in capital, rounded in the pool's favour | `cover_pool` | `underwriter_deposit_shares_rounded_down`, `underwriter_mint_without_deposit_rejected` |
 
 ## Range Cover pure functions (tier 1 scope)
