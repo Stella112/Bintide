@@ -68,7 +68,8 @@ All tests are in `on-chain/validators/observation.ak`; the devnet path is `e2e_o
 
 ## Last run
 
-The phase 3 gate, on a fresh clone of commit `edcf298`:
+The phase 4 gate, on a fresh clone of commit `41787c5`:
 
 - `just build`: exit 0.
-- `CARDANO_INIT_REQUIRE_DEVNET=1 just test`: exit 0. Aiken 86 tests (84 unit, 2 property at 100 cases each), 0 errors; off-chain 22 of 22 tests, including the 4 devnet tests; the scaffold's devnet smoke test passed. The bin measurement in this run: 23 bins.
+- `CARDANO_INIT_REQUIRE_DEVNET=1 just test`: exit 0. Aiken 306 checks, 0 errors (108 tests, including the 22 observation tests); off-chain 28 of 28 tests, including the 5 devnet tests; the scaffold's devnet smoke test passed. The bin measurement in this run: 23 bins.
+- Two earlier attempts on the same commit failed in the devnet, not in a test assertion: the faucet returned "Topup failed" and one test hung, then the indexer (Yaci Store) stopped at block 10. The third attempt, after a clean restart, passed. Devnet flakiness is recorded as a known issue in `MEASUREMENTS.md`.

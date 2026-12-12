@@ -51,12 +51,17 @@ Ranges cover three runs, each with a fresh wallet; the 1 to 15 bin rows are from
 
 ## Price observation (phase 4)
 
-From `e2e_observation_updates` on the Yaci devnet, 2026-12-12. The observation script is attached in full to each transaction (3,096 bytes), not used as a reference script.
+From `e2e_observation_updates` on the Yaci devnet, 2026-12-12 (a scratch run and the phase 4 gate run; the 4-bin rows vary by under 0.5% between them, the table shows the scratch run). The observation script is attached in full to each transaction (3,096 bytes), not used as a reference script.
 
 | Transaction | Bins referenced | Size (bytes) | Memory | Steps | Fee (lovelace) |
 |---|---|---|---|---|---|
 | Create | 4 | 4,095 | 1,600,073 | 512,331,355 | 469,489 |
 | Update | 4 | 4,103 | 1,693,829 | 543,278,381 | 477,482 |
-| Update | 21 (the most: every bin within `k_far = 10`) | 4,733 | 8,324,102 | 2,496,684,312 | 1,028,609 |
+| Update | 21 (the most: every bin within `k_far = 10`) | 4,733 | 8,324,102 to 8,340,356 | 2,496,684,312 to 2,499,944,328 | 1,028,609 to 1,029,782 |
 
 The largest update uses about 50% of the devnet's memory limit (16,500,000) and 25% of its step limit, so `k_far = 10` fits with room to spare.
+
+## Devnet reliability (known issue)
+
+On the 1.5-CPU container used for the gates, the Yaci devnet has failed three times across phases 2 to 4 without any test assertion failing: the indexer (Yaci Store) stopped syncing (at block 7 twice, at block 10 once), and the faucet returned "Topup failed" (HTTP 500), once leaving a test hung until its timeout. Each time, a clean restart (removing `~/.yaci-cli/local-clusters` and the store logs) and a rerun passed.
+
