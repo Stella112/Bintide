@@ -1,0 +1,99 @@
+//// BinTide on-chain types. See docs/DESIGN.md §4 (UTxOs) and §6 (transactions).
+
+use cardano/assets.{AssetName, PolicyId}
+use cardano/transaction.{OutputReference}
+
+/// An asset: a policy id and an asset name. ADA is `Asset { policy: "", name: "" }`.
+pub type Asset {
+  policy: PolicyId,
+  name: AssetName,
+}
+
+/// Pool configuration. Fixed when the pool is created and never changed
+/// (INVARIANTS P-6).
+pub type PoolConfig {
+  /// Base asset X (the demo pool uses ADA).
+  base: Asset,
+  /// Quote asset Y (the demo pool uses tUSD, a TESTNET FIXTURE).
+  quote: Asset,
+  /// Price of bin 0, as `base_price_num / PRICE_SCALE` quote units per base unit.
+  base_price_num: Int,
+  /// Geometric step between neighbouring bins, in basis points.
+  step_bps: Int,
+  /// Swap fee taken from the input, in basis points.
+  fee_bps: Int,
+  /// Lowest ladder index a bin may have.
+  min_index: Int,
+  /// Highest ladder index a bin may have.
+  max_index: Int,
+  /// Smallest first deposit into a bin, in scaled value units (DESIGN §2).
+  min_first_deposit: Int,
+  /// Shares locked forever by each bin's first deposit (INVARIANTS H-3).
+  locked_shares: Int,
+  /// Most bins one swap may spend (INVARIANTS S-4).
+  max_bins_per_swap: Int,
+  /// Lovelace each bin keeps for min-UTxO. Never counted as reserve.
+  bin_rent: Int,
+}
+
+/// The datum of every UTxO at the pool address.
+pub type PoolDatum {
+  /// The single pool-state UTxO, identified by the pool NFT.
+  PoolState {
+    config: PoolConfig,
+    /// The bin the current price sits in.
+    active_index: Int,
+    /// One bit per ladder index from `min_index`: set means the bin exists.
+    bins: ByteArray,
+    /// The input this UTxO continues (double-satisfaction guard, DESIGN §6.4).
+    prev_input: Option<OutputReference>,
+  }
+  /// One bin, identified by its beacon token.
+  Bin {
+    index: Int,
+    /// `ladder(index)`, written when the bin is created and never changed.
+    price_num: Int,
+    /// Outstanding share tokens plus the locked first-deposit shares.
+    total_shares: Int,
+    prev_input: Option<OutputReference>,
+  }
+}
+
+/// Redeemer of the `pool_policy` minting policy.
+pub type PolicyRedeemer {
+  /// Mint the pool NFT once, spending the seed UTxO.
+  CreatePool { pool_out_ix: Int }
+  /// Mint the beacon of a new bin (the pool-state spend checks the rest).
+  CreateBin { index: Int }
+  /// Mint or burn share tokens of bins spent in this transaction.
+  Shares
+}
+
+/// Redeemer of the `pool_spend` spending validator.
+pub type SpendRedeemer {
+  /// Part of a swap; the `swap` withdraw-0 script validates it.
+  Swap
+  /// Pool-state only: add the bin at `index`.
+  AddBin { index: Int, pool_out_ix: Int, bin_out_ix: Int }
+  /// Bin only: add liquidity and mint shares.
+  Deposit { out_ix: Int }
+  /// Bin only: burn shares and take liquidity out. Always allowed.
+  Withdraw { out_ix: Int }
+}
+
+/// Which way a swap moves the price.
+pub type Direction {
+  /// The taker pays quote and takes base; the price moves up.
+  BuyBase
+  /// The taker pays base and takes quote; the price moves down.
+  SellBase
+}
+
+/// Redeemer of the `swap` withdraw-0 script.
+pub type SwapRedeemer {
+  direction: Direction,
+  /// Output index of the pool-state continuing output.
+  pool_out_ix: Int,
+  /// Output index of each bin's continuing output, in swap order.
+  bin_out_ixs: List<Int>,
+}
