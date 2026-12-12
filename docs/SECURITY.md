@@ -80,8 +80,8 @@ All tests are in `on-chain/validators/observation.ak`; the devnet path is `e2e_o
 
 ## Last run
 
-The phase 5 gate, on a fresh clone of commit `7f2c6b6`:
+The phase 6 gate, on a fresh clone of commit `b9caf88`:
 
 - `just build`: exit 0.
-- `CARDANO_INIT_REQUIRE_DEVNET=1 just test`: exit 0. Aiken 306 checks, 0 errors; off-chain 44 of 44 tests, including the 7 devnet tests (`e2e_competing_swaps_rebuild` and `e2e_demo_client` new in phase 5); the scaffold's devnet smoke test passed.
-- Two earlier runs failed in the devnet, not in a test assertion: on `33ddc68` the faucet refused four top-ups ("Topup failed") in test setup, which led to commit `7f2c6b6` (setup retries a refused top-up; no assertion changed); on `7f2c6b6` the indexer stopped at block 4 and the devnet never started. The third run passed.
+- `CARDANO_INIT_REQUIRE_DEVNET=1 just test`: exit 0. Aiken 353 checks, 0 errors (47 new in `cover.ak`, 13 in `cover_math.ak`); off-chain 50 of 50 tests, including the 8 devnet tests (`e2e_cover_payout` new in phase 6: payout 353,036 lovelace, equal to the formula computed in the test); the scaffold's devnet smoke test passed.
+- Three earlier runs failed in the devnet, not in a test assertion: on `3ef9246` the first run stopped landing transactions in a test's setup and was stopped after 25 minutes; the second stopped when the indexer stalled at block 7; the third passed 7 of 8 devnet tests and timed out in `e2e_shared_bin_limit_orders` when a faucet top-up never answered. That led to commit `b9caf88` (each top-up attempt has a 90 s deadline before it is retried; no assertion changed). The fourth run passed.
