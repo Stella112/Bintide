@@ -66,17 +66,29 @@ async function poll<T>(fn: () => Promise<T>, ok: (v: T) => boolean, tries = 60):
 /**
  * Fund an address from the devnet faucet. The Yaci faucet sometimes answers
  * "Topup failed" (HTTP 500) under load, with nothing in its log (it failed the
- * phase 4 and phase 5 gates in setup, before any BinTide transaction), so a
- * refused top-up is retried. Only the funding is retried: no test assertion.
+ * phase 4 and phase 5 gates in setup, before any BinTide transaction), and at
+ * the phase 6 gate one top-up never answered at all, hanging a test until its
+ * 900 s timeout. So each attempt has a deadline, and a refused or unanswered
+ * top-up is retried. Only the funding is retried: no test assertion.
  */
+const TOPUP_DEADLINE_MS = 90_000;
+
 async function topup(provider: YaciProvider, address: string, ada: string, tries = 6): Promise<void> {
   for (let i = 1; ; i++) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      await provider.addressTopup(address, ada);
+      await Promise.race([
+        provider.addressTopup(address, ada),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error("Topup unanswered")), TOPUP_DEADLINE_MS);
+        }),
+      ]);
       return;
     } catch (e) {
-      if (i >= tries || !/Topup failed/.test(JSON.stringify(e) + String(e))) throw e;
+      if (i >= tries || !/Topup (failed|unanswered)/.test(JSON.stringify(e) + String(e))) throw e;
       await wait(5_000);
+    } finally {
+      clearTimeout(timer);
     }
   }
 }
