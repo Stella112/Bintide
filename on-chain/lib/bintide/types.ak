@@ -97,3 +97,25 @@ pub type SwapRedeemer {
   /// Output index of each bin's continuing output, in swap order.
   bin_out_ixs: List<Int>,
 }
+
+/// The price observation datum (DESIGN §11.1).
+pub type Observation {
+  pool_id: PolicyId,
+  last_update: Int,
+  last_price: Int,
+  cumulative: Int,
+  ask_near: Int,
+  ask_far: Int,
+  bid_near: Int,
+  bid_far: Int,
+}
+
+/// Mint redeemer: create the observation into output `out_ix`.
+pub type CreateObservation {
+  CreateObservation { out_ix: Int }
+}
+
+/// Spend redeemer: update the observation into output `out_ix`.
+pub type UpdateObservation {
+  Update { out_ix: Int }
+}
