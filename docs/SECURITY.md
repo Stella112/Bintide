@@ -55,9 +55,7 @@ Invariant IDs refer to `docs/INVARIANTS.md`.
 
 ## Last run
 
-2026-12-12, in the build container:
-
-The phase 2 gate, on a fresh clone of commit `07a799e`:
+The phase 3 gate, on a fresh clone of commit `edcf298`:
 
 - `just build`: exit 0.
-- `CARDANO_INIT_REQUIRE_DEVNET=1 just test`: exit 0. Aiken 84 checks, 0 errors; off-chain 21 of 21 tests, including the 3 devnet tests; the scaffold's devnet smoke test passed.
+- `CARDANO_INIT_REQUIRE_DEVNET=1 just test`: exit 0. Aiken 86 tests (84 unit, 2 property at 100 cases each), 0 errors; off-chain 22 of 22 tests, including the 4 devnet tests; the scaffold's devnet smoke test passed. The bin measurement in this run: 23 bins.
