@@ -71,6 +71,8 @@ Section references are to `docs/DESIGN.md`.
 | E-4 | Pause blocks swaps and deposits but not withdrawals | `e2e_pause_semantics` |
 | E-5 | Two providers share a limit order above the price, a third order sits below it; a buy fills the shared bin in part, a sell crosses it back and fills the order below; each provider withdraws their proportional share with the fees earned, and the locked shares stay | `e2e_shared_bin_limit_orders` |
 | E-6 | Create an observation, swap to move the price, update it twice; each cumulative value equals the formula computed independently in the test | `e2e_observation_updates` |
+| E-7 | Two swaps quoted on one state: the second transaction built from it is rejected by the ledger; the SDK refuses to build from the stale quote, then rebuilds it against the new state and it lands with the quoted output | `e2e_competing_swaps_rebuild` |
+| E-8 | The demo client, importing only the SDK's public entry, discovers its market, reads the odds, quotes, builds and submits a trade, and looks up a position | `e2e_demo_client` |
 
 ## Out of tier 1 scope (see `PROPOSALS.md`)
 

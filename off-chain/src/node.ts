@@ -63,6 +63,7 @@ export type EnvResult =
  */
 export function loadEnv(
   envFiles = ["../.env", ".env.local", ".env"],
+  requireMnemonic = true,
 ): EnvResult {
   for (const path of envFiles) {
     if (existsSync(path)) loadDotenv({ path, override: false });
@@ -90,8 +91,9 @@ export function loadEnv(
     };
   }
 
-  // A signing wallet is needed in both modes.
-  if (!mnemonicRaw.trim()) missing.push("MNEMONIC");
+  // A signing wallet is needed in both modes, unless the caller only reads
+  // and builds for other addresses (the HTTP API).
+  if (requireMnemonic && !mnemonicRaw.trim()) missing.push("MNEMONIC");
   if (missing.length > 0) return { ok: false, missing };
 
   return {

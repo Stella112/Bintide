@@ -63,7 +63,7 @@ All tests are in `on-chain/validators/observation.ak`; the devnet path is `e2e_o
 | Risk | Status |
 |---|---|
 | Cover: locked shares, double backing, payout cap, stale or wrong-pair price, divergence hold, double claim, underwriter withdrawals, premium below formula, no veto | **Open:** phase 6, not built |
-| Two competing swaps on one bin: exactly one lands, the SDK rebuilds the other (`e2e_competing_swaps_rebuild`) | **Open:** phase 5. Every swap spends the pool state, so two swaps can never both land; the SDK rebuild path is not written yet. |
+| Two competing swaps on one bin: exactly one lands, the SDK rebuilds the other | **Passing (pending the phase 5 gate):** devnet `e2e_competing_swaps_rebuild`. The second transaction built on the old state is rejected by the ledger; `buildSwap` refuses the stale quote; `executeSwap` rebuilds it and it lands with the quoted output. |
 | Dust bins cannot stop a swap from being built within the limits, or the SDK says why | **Partly open.** Anyone can add an empty bin (paying its 2 ADA rent, kept by the bin for good), and a swap must step through every existing bin, so empty bins use up the 20-bin cap. A swap is never blocked: a long move takes several transactions, and the SDK quote reports `the swap needs more than 20 bins`. There is no test of this report yet. |
 
 ## Last run

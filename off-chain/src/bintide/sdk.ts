@@ -1,0 +1,739 @@
+// The BinTide SDK: the public actions other apps use (docs/DESIGN.md §12).
+//
+//   1. discover pools for a pair          discoverPools
+//   2. quote a swap, deposit, limit order quoteSwap, quoteDeposit, quoteLimitOrder
+//   3. build a transaction from a quote   buildSwap, buildDeposit, buildLimitOrder, buildWithdraw
+//   4. look up a position                 getPosition, getPositions, simulatePosition
+//   5. buy cover for a position           not built yet: Range Cover is phase 6
+//
+// Plus the depth and price views (getPoolDepth, getPrice) and the swap path
+// that recovers from stale state (executeSwap). Every build returns an
+// UNSIGNED transaction; the caller's wallet signs it. Amounts are bigints;
+// prices are scaled by PRICE_SCALE (10^12) and are quote per base unit.
+
+import { type BuiltTx, type NetworkInput, type Payer, type TxWallet, type UTxO } from "@meshsdk/core";
+
+/** The unsigned transaction every build returns; sign it with `sign({ signers })`, then `submit()`. */
+export type { BuiltTx };
+
+import { type ChainAccess, type SettingsRef } from "../contract.js";
+import { chainTime } from "../settings.js";
+import { bitIsSet, depositShares, ladderPrice, PRICE_SCALE, shareName, withdrawAmounts } from "./math.js";
+import { BinTideObservation, type Observation, type ObservationParams } from "./observation.js";
+import {
+  amountOf,
+  BinTidePool,
+  quoteSwap as quoteExactIn,
+  quoteSwapExactOut,
+  unitOf,
+  type AssetId,
+  type BinState,
+  type OutRef,
+  type PoolState,
+  type SwapQuote,
+} from "./pool.js";
+
+// ------------------------------------------------------------------ types
+
+/** A trading pair: the base asset is priced in the quote asset. */
+export type Pair = { base: AssetId; quote: AssetId };
+
+/** A pair as one string: `<base unit>-<quote unit>`, ADA as `lovelace`. */
+export function pairKey(p: Pair): string {
+  return `${unitOf(p.base)}-${unitOf(p.quote)}`;
+}
+
+export function parsePair(key: string): Pair {
+  const parts = key.split("-");
+  if (parts.length !== 2) throw new Error(`a pair is "<base unit>-<quote unit>", got "${key}"`);
+  const asset = (u: string): AssetId => (u === "lovelace" ? { policy: "", name: "" } : { policy: u.slice(0, 56), name: u.slice(56) });
+  return { base: asset(parts[0]!), quote: asset(parts[1]!) };
+}
+
+const samePair = (a: Pair, b: Pair) => pairKey(a) === pairKey(b);
+
+/**
+ * One deployed pool, as recorded at deployment (the pool registry): enough to
+ * re-derive its scripts and find it on chain. JSON-safe.
+ */
+export type PoolRecord = {
+  /** A display name, e.g. "ADA/tUSD". */
+  name: string;
+  seed: OutRef;
+  settings: SettingsRef;
+  refScripts: { policy: OutRef; spend: OutRef; swap: OutRef };
+  /** The pool's price observation, if one was created. */
+  observation?: ObservationParams;
+  /** Assets of this pool that are TESTNET FIXTUREs, by unit, with their label. */
+  fixtures?: Record<string, string>;
+};
+
+export type BinTideOptions = {
+  provider: ChainAccess;
+  network: NetworkInput;
+  /** The pool registry. Discovery reads each on chain and keeps the ones found. */
+  pools: PoolRecord[];
+  /** The default payer and signer; builds may name another payer (a wallet or an address). */
+  wallet?: TxWallet;
+  /** How long a quote stays valid, in ms (default 120 000). */
+  quoteTtlMs?: number;
+  /** An observation older than this is flagged stale, in ms (default 3 600 000). */
+  staleAfterMs?: number;
+};
+
+export type PoolInfo = {
+  name: string;
+  poolId: string;
+  address: string;
+  pair: Pair;
+  pairKey: string;
+  activeIndex: number;
+  /** Price of the active bin, scaled by 10^12. */
+  price: bigint;
+  feeBps: bigint;
+  stepBps: bigint;
+  maxBinsPerSwap: number;
+  binCount: number;
+  fixtures: Record<string, string>;
+};
+
+export type DepthBin = { index: number; price: bigint; base: bigint; quote: bigint; side: "ask" | "bid" | "active" };
+
+export type SwapRequest = {
+  pair: Pair;
+  /** "buy" pays quote for base; "sell" pays base for quote. */
+  side: "buy" | "sell";
+  /** The input for `exact: "in"`, the output for `exact: "out"`. */
+  amount: bigint;
+  exact?: "in" | "out";
+  /** Refuse a quote that needs more bins (default: the pool's cap). */
+  maxBins?: number;
+  /** Tolerance for a rebuild against moved state, in bps (default 50). */
+  slippageBps?: number;
+};
+
+export type QuoteLeg = { index: number; price: bigint; amountIn: bigint; amountOut: bigint };
+
+export type SwapQuoteView = {
+  kind: "swap";
+  poolId: string;
+  request: SwapRequest;
+  amountIn: bigint;
+  amountOut: bigint;
+  fee: bigint;
+  /** Exact-in: the least output a rebuild may accept. Exact-out: equals amountOut. */
+  minReceived: bigint;
+  /** Exact-out: the most input a rebuild may pay. Exact-in: equals amountIn. */
+  maxPaid: bigint;
+  binsUsed: number;
+  legs: QuoteLeg[];
+  newActiveIndex: number;
+  newPrice: bigint;
+  /** The UTxOs the quote was computed from: the pool state, then each bin. */
+  dependsOn: OutRef[];
+  /** POSIX ms: the quote's window. A swap built from it cannot land after validUntil. */
+  validFrom: number;
+  validUntil: number;
+  fillable: boolean;
+  /** Why it cannot be filled in full; set exactly when fillable is false. */
+  failure?: string;
+};
+
+export type DepositQuoteView = {
+  kind: "deposit";
+  poolId: string;
+  index: number;
+  price: bigint;
+  base: bigint;
+  quote: bigint;
+  /** Shares the deposit mints, rounded down. */
+  shares: bigint;
+  binExists: boolean;
+  /** "limit-sell" (base above the price), "limit-buy" (quote below) or "active". */
+  role: "limit-sell" | "limit-buy" | "active";
+  fillable: boolean;
+  failure?: string;
+};
+
+export type LimitOrderRequest = {
+  pair: Pair;
+  /** "sell": offer base at `price` or above; "buy": offer quote for base at `price` or below. */
+  side: "sell" | "buy";
+  /** The limit price, scaled by 10^12. The order goes in the nearest bin on the right side of it. */
+  price: bigint;
+  /** Base to sell, or quote to spend. */
+  amount: bigint;
+};
+
+/** What a provider put in, to compare against: needed for fees earned and hold value. */
+export type PositionEntry = { base: bigint; quote: bigint };
+
+export type PositionBin = {
+  index: number;
+  price: bigint;
+  shares: bigint;
+  totalShares: bigint;
+  /** The reserves these shares redeem now, rounded down. */
+  base: bigint;
+  quote: bigint;
+};
+
+export type PositionView = {
+  /** `<pool id>:<owner address>`. */
+  positionId: string;
+  poolId: string;
+  pair: Pair;
+  owner: string;
+  bins: PositionBin[];
+  redeem: { base: bigint; quote: bigint };
+  /** The redemption value at the active price, in quote units. */
+  valueInQuote: bigint;
+  activeIndex: number;
+  activePrice: bigint;
+  /** True when a bin held is the active bin, or bins are held on both sides of it. */
+  inRange: boolean;
+  /** Only with an entry: the entry held instead, valued at the active price. */
+  holdValueInQuote?: bigint;
+  /** Only with an entry: valueInQuote - holdValueInQuote. Fees are inside the redemption value. */
+  vsHold?: bigint;
+  observation?: { ageMs: number; stale: boolean };
+  /** One warning per condition; never a single safety score. */
+  warnings: string[];
+};
+
+export type ScenarioResult = {
+  price: bigint;
+  base: bigint;
+  quote: bigint;
+  valueInQuote: bigint;
+  holdValueInQuote?: bigint;
+};
+
+export type PriceView = {
+  poolId: string;
+  activeIndex: number;
+  activePrice: bigint;
+  observation?: Observation & { ageMs: number; stale: boolean; nearUpBps: number; nearDownBps: number; farUpBps: number; farDownBps: number };
+};
+
+export class StaleQuoteError extends Error {
+  constructor(readonly spent: OutRef[]) {
+    super(`the quote's state changed: ${spent.map((r) => `${r.txHash}#${r.outputIndex}`).join(", ")} spent`);
+  }
+}
+
+export type ExecuteResult = {
+  txHash: string;
+  quote: SwapQuoteView;
+  attempts: number;
+  /** True when the first build was stale and the swap was rebuilt against the current state. */
+  rebuilt: boolean;
+  partial: boolean;
+};
+
+// ------------------------------------------------------------------ client
+
+type Entry = { record: PoolRecord; pool: BinTidePool; observation?: BinTideObservation };
+
+/** The plan a quote was made from, kept out of the JSON view. */
+const plans = new WeakMap<SwapQuoteView, { state: PoolState; swap: SwapQuote }>();
+
+const refOf = (u: UTxO): OutRef => ({ txHash: u.input.txHash, outputIndex: u.input.outputIndex });
+const same = (a: OutRef, b: OutRef) => a.txHash === b.txHash && a.outputIndex === b.outputIndex;
+const bps = (ratio: number) => Math.round(ratio * 10_000);
+
+export class BinTide {
+  private readonly entries: Entry[];
+  private readonly quoteTtlMs: number;
+  private readonly staleAfterMs: number;
+
+  constructor(private readonly options: BinTideOptions) {
+    const input = { provider: options.provider, network: options.network, wallet: options.wallet };
+    this.entries = options.pools.map((record) => {
+      const pool = new BinTidePool(input, { seed: record.seed, settings: record.settings, refScripts: record.refScripts });
+      const observation = record.observation ? new BinTideObservation(input, pool, record.observation) : undefined;
+      return { record, pool, observation };
+    });
+    this.quoteTtlMs = options.quoteTtlMs ?? 120_000;
+    this.staleAfterMs = options.staleAfterMs ?? 3_600_000;
+  }
+
+  // ------------------------------------------------------- 1. discover
+
+  /** Every registered pool found on chain, for `pair` if given. */
+  async discoverPools(pair?: Pair): Promise<PoolInfo[]> {
+    const out: PoolInfo[] = [];
+    for (const e of this.entries) {
+      let state: PoolState;
+      try {
+        state = await e.pool.poolState();
+      } catch {
+        continue; // registered but not on chain (yet)
+      }
+      const c = state.config;
+      const p = { base: c.base, quote: c.quote };
+      if (pair && !samePair(pair, p)) continue;
+      out.push(this.info(e, state));
+    }
+    return out;
+  }
+
+  private info(e: Entry, state: PoolState): PoolInfo {
+    const c = state.config;
+    let binCount = 0;
+    for (let i = c.minIndex; i <= c.maxIndex; i++) if (bitIsSet(state.bins, i - c.minIndex)) binCount++;
+    return {
+      name: e.record.name,
+      poolId: e.pool.poolId,
+      address: e.pool.address,
+      pair: { base: c.base, quote: c.quote },
+      pairKey: pairKey({ base: c.base, quote: c.quote }),
+      activeIndex: state.activeIndex,
+      price: ladderPrice(c.basePriceNum, c.stepBps, state.activeIndex),
+      feeBps: c.feeBps,
+      stepBps: c.stepBps,
+      maxBinsPerSwap: c.maxBinsPerSwap,
+      binCount,
+      fixtures: e.record.fixtures ?? {},
+    };
+  }
+
+  /** The first pool on chain for a pair, or the pool with this id. */
+  private async resolve(target: Pair | string): Promise<{ e: Entry; state: PoolState }> {
+    for (const e of this.entries) {
+      if (typeof target === "string") {
+        if (e.pool.poolId !== target) continue;
+        return { e, state: await e.pool.poolState() };
+      }
+      try {
+        const state = await e.pool.poolState();
+        if (samePair(target, { base: state.config.base, quote: state.config.quote })) return { e, state };
+      } catch {
+        // not on chain
+      }
+    }
+    throw new Error(`no pool found for ${typeof target === "string" ? target : pairKey(target)}`);
+  }
+
+  // ----------------------------------------------------- depth and price
+
+  /**
+   * The pool's bins with their liquidity, and, with `size`, what buying and
+   * selling `size` of the base asset would execute at now.
+   */
+  async getPoolDepth(pair: Pair, size?: bigint) {
+    const { e, state } = await this.resolve(pair);
+    const bins = await e.pool.bins(state.config);
+    const depth: DepthBin[] = bins
+      .filter((b) => b.x > 0n || b.y > 0n || b.index === state.activeIndex)
+      .map((b) => ({
+        index: b.index,
+        price: b.priceNum,
+        base: b.x,
+        quote: b.y,
+        side: b.index === state.activeIndex ? "active" : b.index > state.activeIndex ? "ask" : "bid",
+      }));
+    const result: {
+      pool: PoolInfo;
+      bins: DepthBin[];
+      totalAskBase: bigint;
+      totalBidQuote: bigint;
+      buy?: SwapQuoteView;
+      sell?: SwapQuoteView;
+    } = {
+      pool: this.info(e, state),
+      bins: depth,
+      totalAskBase: bins.filter((b) => b.index >= state.activeIndex).reduce((s, b) => s + b.x, 0n),
+      totalBidQuote: bins.filter((b) => b.index <= state.activeIndex).reduce((s, b) => s + b.y, 0n),
+    };
+    if (size !== undefined) {
+      const now = Date.now();
+      result.buy = this.view(e, state, bins, { pair, side: "buy", amount: size, exact: "out" }, now);
+      result.sell = this.view(e, state, bins, { pair, side: "sell", amount: size, exact: "in" }, now);
+    }
+    return result;
+  }
+
+  /** The pool's own price signals: the active bin and its price observation. Evidence about this pool only. */
+  async getPrice(pair: Pair): Promise<PriceView> {
+    const { e, state } = await this.resolve(pair);
+    const c = state.config;
+    const view: PriceView = {
+      poolId: e.pool.poolId,
+      activeIndex: state.activeIndex,
+      activePrice: ladderPrice(c.basePriceNum, c.stepBps, state.activeIndex),
+    };
+    if (e.observation) {
+      try {
+        const { datum } = await e.observation.fetch();
+        const ageMs = (await chainTime(this.options.provider)) - Number(datum.lastUpdate);
+        const p = e.observation.params;
+        const step = 1 + Number(c.stepBps) / 10_000;
+        view.observation = {
+          ...datum,
+          ageMs,
+          stale: ageMs > this.staleAfterMs,
+          nearUpBps: bps(step ** p.kNear - 1),
+          nearDownBps: bps(1 - step ** -p.kNear),
+          farUpBps: bps(step ** p.kFar - 1),
+          farDownBps: bps(1 - step ** -p.kFar),
+        };
+      } catch {
+        // no observation on chain yet
+      }
+    }
+    return view;
+  }
+
+  // ------------------------------------------------------------ 2. quote
+
+  /** Quote a swap against the pool as it is on chain now. */
+  async quoteSwap(request: SwapRequest): Promise<SwapQuoteView> {
+    const { e, state } = await this.resolve(request.pair);
+    const bins = await e.pool.bins(state.config);
+    return this.view(e, state, bins, request, await chainTime(this.options.provider));
+  }
+
+  private view(e: Entry, state: PoolState, bins: BinState[], request: SwapRequest, now: number): SwapQuoteView {
+    const c = state.config;
+    const buyBase = request.side === "buy";
+    const exactOut = request.exact === "out";
+    if (request.amount <= 0n) throw new Error("the amount must be positive");
+    const swap = exactOut
+      ? quoteSwapExactOut(state, bins, buyBase, request.amount)
+      : quoteExactIn(state, bins, buyBase, request.amount);
+    const slip = BigInt(request.slippageBps ?? 50);
+    const maxBins = request.maxBins ?? c.maxBinsPerSwap;
+    let failure = swap.shortfall;
+    if (!failure && swap.legs.length > maxBins) failure = `the swap needs ${swap.legs.length} bins, more than the ${maxBins} allowed`;
+    const view: SwapQuoteView = {
+      kind: "swap",
+      poolId: e.pool.poolId,
+      request,
+      amountIn: swap.amountIn,
+      amountOut: swap.amountOut,
+      fee: swap.fee,
+      minReceived: exactOut ? swap.amountOut : (swap.amountOut * (10_000n - slip)) / 10_000n,
+      maxPaid: exactOut ? (swap.amountIn * (10_000n + slip) + 9_999n) / 10_000n : swap.amountIn,
+      binsUsed: swap.legs.length,
+      legs: swap.legs.map((l) => ({ index: l.bin.index, price: l.bin.priceNum, amountIn: l.dIn, amountOut: l.dOut })),
+      newActiveIndex: swap.newActive,
+      newPrice: ladderPrice(c.basePriceNum, c.stepBps, swap.newActive),
+      dependsOn: [refOf(state.utxo), ...swap.legs.map((l) => refOf(l.bin.utxo))],
+      validFrom: now,
+      validUntil: now + this.quoteTtlMs,
+      fillable: failure === undefined,
+      ...(failure === undefined ? {} : { failure }),
+    };
+    plans.set(view, { state, swap });
+    return view;
+  }
+
+  /** Quote a deposit into the bin at `index` (it may hold base above the price, quote below, either at it). */
+  async quoteDeposit(pair: Pair, index: number, base: bigint, quote: bigint): Promise<DepositQuoteView> {
+    const { e, state } = await this.resolve(pair);
+    return this.depositView(e, state, await e.pool.bins(state.config), index, base, quote);
+  }
+
+  private depositView(e: Entry, state: PoolState, bins: BinState[], index: number, base: bigint, quote: bigint): DepositQuoteView {
+    const c = state.config;
+    const bin = bins.find((b) => b.index === index);
+    const price = ladderPrice(c.basePriceNum, c.stepBps, index);
+    const role = index > state.activeIndex ? "limit-sell" : index < state.activeIndex ? "limit-buy" : "active";
+    let failure: string | undefined;
+    if (index < c.minIndex || index > c.maxIndex) failure = `bin ${index} is off the ladder [${c.minIndex}, ${c.maxIndex}]`;
+    else if (role === "limit-sell" && quote > 0n) failure = "a bin above the price holds only the base asset";
+    else if (role === "limit-buy" && base > 0n) failure = "a bin below the price holds only the quote asset";
+    let shares = 0n;
+    if (!failure) {
+      const q = depositShares({
+        totalShares: bin?.totalShares ?? 0n,
+        x0: bin?.x ?? 0n,
+        y0: bin?.y ?? 0n,
+        dx: base,
+        dy: quote,
+        priceNum: price,
+        minFirstDeposit: c.minFirstDeposit,
+        lockedShares: c.lockedShares,
+      });
+      if (!q) failure = "the deposit mints no shares, or is below the first-deposit minimum";
+      else shares = q.minted;
+    }
+    return {
+      kind: "deposit",
+      poolId: e.pool.poolId,
+      index,
+      price,
+      base,
+      quote,
+      shares,
+      binExists: bin !== undefined,
+      role,
+      fillable: failure === undefined,
+      ...(failure === undefined ? {} : { failure }),
+    };
+  }
+
+  /**
+   * Quote a limit order: a one-sided deposit into the nearest bin at or beyond
+   * `price` on the order's side. Sells go at or above the current price, buys
+   * at or below it; anything else would fill now, so it is refused with a hint.
+   */
+  async quoteLimitOrder(req: LimitOrderRequest): Promise<DepositQuoteView> {
+    const { e, state } = await this.resolve(req.pair);
+    const c = state.config;
+    let index: number;
+    if (req.side === "sell") {
+      index = c.minIndex;
+      while (index < c.maxIndex && ladderPrice(c.basePriceNum, c.stepBps, index) < req.price) index++;
+    } else {
+      index = c.maxIndex;
+      while (index > c.minIndex && ladderPrice(c.basePriceNum, c.stepBps, index) > req.price) index--;
+    }
+    const bins = await e.pool.bins(c);
+    if (req.side === "sell" && index < state.activeIndex) {
+      return { ...this.depositView(e, state, bins, state.activeIndex, req.amount, 0n), fillable: false, failure: "the price is below the current price: a swap fills it now" };
+    }
+    if (req.side === "buy" && index > state.activeIndex) {
+      return { ...this.depositView(e, state, bins, state.activeIndex, 0n, req.amount), fillable: false, failure: "the price is above the current price: a swap fills it now" };
+    }
+    return req.side === "sell"
+      ? this.depositView(e, state, bins, index, req.amount, 0n)
+      : this.depositView(e, state, bins, index, 0n, req.amount);
+  }
+
+  // ------------------------------------------------------------ 3. build
+
+  /**
+   * Build a swap from a quote, against the exact state it was quoted on. Throws
+   * StaleQuoteError when one of those UTxOs is spent (executeSwap then
+   * rebuilds). A quote without its plan (one that came over JSON) is quoted
+   * again and must still meet its minReceived and maxPaid.
+   */
+  async buildSwap(quote: SwapQuoteView, payer?: Payer): Promise<BuiltTx> {
+    if (!quote.fillable) throw new Error(quote.failure ?? "the quote cannot be filled");
+    const { e } = await this.resolve(quote.poolId);
+    const plan = plans.get(quote);
+    if (!plan) {
+      const fresh = await this.quoteSwap(quote.request);
+      this.checkAgainst(quote, fresh);
+      return this.buildSwap(fresh, payer);
+    }
+    const spent = await this.spentOf(e, quote.dependsOn);
+    if (spent.length) throw new StaleQuoteError(spent);
+    return e.pool.buildSwap(plan.state, plan.swap, payer, quote.validUntil);
+  }
+
+  /** A failure caused by state that moved: a stale quote, or a rejected submission whose inputs are now spent. */
+  private async isStale(err: unknown, quote: SwapQuoteView): Promise<boolean> {
+    if (err instanceof StaleQuoteError) return true;
+    if ((err as { code?: string })?.code !== "REJECTED") return false;
+    const { e } = await this.resolve(quote.poolId);
+    return (await this.spentOf(e, quote.dependsOn)).length > 0;
+  }
+
+  /** The quote's input UTxOs that are no longer at the pool address. */
+  private async spentOf(e: Entry, refs: OutRef[]): Promise<OutRef[]> {
+    const live = (await this.options.provider.fetchAddressUTxOs(e.pool.address)).map(refOf);
+    return refs.filter((r) => !live.some((l) => same(l, r)));
+  }
+
+  private checkAgainst(original: SwapQuoteView, fresh: SwapQuoteView) {
+    if (!fresh.fillable) throw new Error(`the swap can no longer be filled: ${fresh.failure}`);
+    if (fresh.amountOut < original.minReceived) {
+      throw new Error(`the price moved: ${fresh.amountOut} out is below the minimum ${original.minReceived}`);
+    }
+    if (fresh.amountIn > original.maxPaid) {
+      throw new Error(`the price moved: ${fresh.amountIn} in is above the maximum ${original.maxPaid}`);
+    }
+  }
+
+  async buildDeposit(quote: DepositQuoteView, payer?: Payer): Promise<BuiltTx> {
+    if (!quote.fillable) throw new Error(quote.failure ?? "the deposit cannot be made");
+    const { e } = await this.resolve(quote.poolId);
+    if (!quote.binExists) throw new Error(`bin ${quote.index} does not exist yet: build it with buildAddBin first`);
+    return e.pool.deposit(quote.index, quote.base, quote.quote, payer);
+  }
+
+  /** Create the bin at `index` (permissionless; the payer pays its rent, which stays in the bin). */
+  async buildAddBin(poolId: string, index: number, payer?: Payer): Promise<BuiltTx> {
+    const { e } = await this.resolve(poolId);
+    return e.pool.addBin(index, payer);
+  }
+
+  /**
+   * Build a limit order. When its bin does not exist yet the order takes two
+   * transactions: this returns the bin's creation with `step: "addBin"`; once
+   * it is on chain, quote and build again for the deposit.
+   */
+  async buildLimitOrder(quote: DepositQuoteView, payer?: Payer): Promise<{ step: "addBin" | "deposit"; built: BuiltTx }> {
+    if (!quote.fillable) throw new Error(quote.failure ?? "the order cannot be placed");
+    if (!quote.binExists) return { step: "addBin", built: await this.buildAddBin(quote.poolId, quote.index, payer) };
+    return { step: "deposit", built: await this.buildDeposit(quote, payer) };
+  }
+
+  /** Burn `shares` of one bin and take the proportional reserves. Works while the protocol is paused. */
+  async buildWithdraw(poolId: string, index: number, shares: bigint, payer?: Payer): Promise<BuiltTx> {
+    const { e } = await this.resolve(poolId);
+    return e.pool.withdraw(index, shares, payer);
+  }
+
+  // ------------------------------------------------ stale state recovery
+
+  /**
+   * Build, sign and submit a swap, recovering from stale state: when another
+   * swap spent a UTxO the quote depends on, quote again and rebuild, as long
+   * as the new quote still meets the original's minReceived and maxPaid. With
+   * `allowPartial`, a rebuild may fill less than the full amount, but never
+   * below minReceived. Returns once the swap is submitted.
+   */
+  async executeSwap(
+    quote: SwapQuoteView,
+    wallet: TxWallet,
+    options: { maxAttempts?: number; allowPartial?: boolean } = {},
+  ): Promise<ExecuteResult> {
+    const maxAttempts = options.maxAttempts ?? 3;
+    let current = quote;
+    let rebuilt = false;
+    let lastError: unknown;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        const built = await this.buildSwap(current, wallet);
+        await built.sign({ signers: wallet as never });
+        // Recheck just before submission: a swap may have landed since the build.
+        const { e } = await this.resolve(current.poolId);
+        const spent = await this.spentOf(e, current.dependsOn);
+        if (spent.length) throw new StaleQuoteError(spent);
+        await built.submit();
+        return { txHash: built.txHash, quote: current, attempts: attempt, rebuilt, partial: current.amountOut < quote.amountOut };
+      } catch (err) {
+        lastError = err;
+        if (attempt === maxAttempts || !(await this.isStale(err, current))) break;
+        const fresh = await this.quoteSwap(quote.request);
+        if (!fresh.fillable && options.allowPartial && fresh.binsUsed > 0 && fresh.amountOut >= quote.minReceived) {
+          current = { ...fresh, fillable: true };
+          plans.set(current, plans.get(fresh)!);
+        } else {
+          this.checkAgainst(quote, fresh);
+          current = fresh;
+        }
+        rebuilt = true;
+      }
+    }
+    throw lastError;
+  }
+
+  // --------------------------------------------------------- 4. positions
+
+  /** Every position `owner` holds, one per pool. */
+  async getPositions(owner: string): Promise<PositionView[]> {
+    const utxos = await this.options.provider.fetchAddressUTxOs(owner);
+    const out: PositionView[] = [];
+    for (const e of this.entries) {
+      const prefix = e.pool.poolId + "02";
+      if (!utxos.some((u) => u.output.amount.some((a) => a.unit.startsWith(prefix)))) continue;
+      out.push(await this.position(e, owner, utxos));
+    }
+    return out;
+  }
+
+  /** One position by id, `<pool id>:<owner address>`. With `entry`, compares against holding it. */
+  async getPosition(positionId: string, entry?: PositionEntry): Promise<PositionView> {
+    const [poolId, owner] = splitPositionId(positionId);
+    const { e } = await this.resolve(poolId);
+    return this.position(e, owner, await this.options.provider.fetchAddressUTxOs(owner), entry);
+  }
+
+  private async position(e: Entry, owner: string, utxos: UTxO[], entry?: PositionEntry): Promise<PositionView> {
+    const state = await e.pool.poolState();
+    const c = state.config;
+    const bins = await e.pool.bins(c);
+    const held: PositionBin[] = [];
+    for (const b of bins) {
+      const shares = utxos.reduce((s, u) => s + amountOf(u, e.pool.poolId + shareName(b.index)), 0n);
+      if (shares === 0n) continue;
+      const { dx, dy } = withdrawAmounts(b.x, b.y, shares, b.totalShares);
+      held.push({ index: b.index, price: b.priceNum, shares, totalShares: b.totalShares, base: dx, quote: dy });
+    }
+    const activePrice = ladderPrice(c.basePriceNum, c.stepBps, state.activeIndex);
+    const redeem = { base: held.reduce((s, b) => s + b.base, 0n), quote: held.reduce((s, b) => s + b.quote, 0n) };
+    const valueInQuote = (redeem.base * activePrice) / PRICE_SCALE + redeem.quote;
+    const above = held.some((b) => b.index > state.activeIndex);
+    const below = held.some((b) => b.index < state.activeIndex);
+    const inRange = held.some((b) => b.index === state.activeIndex) || (above && below);
+    const view: PositionView = {
+      positionId: `${e.pool.poolId}:${owner}`,
+      poolId: e.pool.poolId,
+      pair: { base: c.base, quote: c.quote },
+      owner,
+      bins: held,
+      redeem,
+      valueInQuote,
+      activeIndex: state.activeIndex,
+      activePrice,
+      inRange,
+      warnings: [],
+    };
+    if (held.length && !inRange) view.warnings.push("position out of range: no bin held at the current price, so it earns no fees until the price returns");
+    if (held.length === 0) view.warnings.push("no shares of this pool are held at this address");
+    if (entry) {
+      view.holdValueInQuote = (entry.base * activePrice) / PRICE_SCALE + entry.quote;
+      view.vsHold = valueInQuote - view.holdValueInQuote;
+    } else {
+      view.warnings.push("no entry given: fees earned and hold value need the amounts deposited");
+    }
+    if (e.observation) {
+      try {
+        const { datum } = await e.observation.fetch();
+        const ageMs = (await chainTime(this.options.provider)) - Number(datum.lastUpdate);
+        view.observation = { ageMs, stale: ageMs > this.staleAfterMs };
+        if (ageMs > this.staleAfterMs) view.warnings.push(`price observation stale: last updated ${Math.round(ageMs / 60_000)} min ago`);
+      } catch {
+        view.warnings.push("this pool has no price observation on chain");
+      }
+    }
+    return view;
+  }
+
+  /**
+   * The position's value if the price moved to each scenario price (scaled
+   * 10^12). A MODEL: each bin converts fully at its own fixed price when the
+   * price crosses it; future fees and other providers are ignored.
+   */
+  async simulatePosition(positionId: string, scenarios: bigint[], entry?: PositionEntry): Promise<ScenarioResult[]> {
+    const p = await this.getPosition(positionId, entry);
+    return scenarios.map((price) => {
+      let base = 0n;
+      let quote = 0n;
+      for (const b of p.bins) {
+        if (price > b.price) quote += b.quote + (b.base * b.price) / PRICE_SCALE; // base sold at the bin price
+        else if (price < b.price) base += b.base + (b.quote * PRICE_SCALE) / b.price; // quote spent at the bin price
+        else {
+          base += b.base;
+          quote += b.quote;
+        }
+      }
+      const r: ScenarioResult = { price, base, quote, valueInQuote: (base * price) / PRICE_SCALE + quote };
+      if (entry) r.holdValueInQuote = (entry.base * price) / PRICE_SCALE + entry.quote;
+      return r;
+    });
+  }
+
+  // ---------------------------------------------------------- 5. cover
+
+  /** Range Cover is phase 6 and not built: this always throws. */
+  async quoteCover(_positionId: string, _termMs: number, _cap: bigint): Promise<never> {
+    throw new Error("not built: Range Cover (on-chain parametric cover) is phase 6");
+  }
+
+  /** The registry entry of a pool, as given. */
+  record(poolId: string): PoolRecord | undefined {
+    return this.entries.find((e) => e.pool.poolId === poolId)?.record;
+  }
+}
+
+export function splitPositionId(id: string): [string, string] {
+  const i = id.indexOf(":");
+  if (i !== 56) throw new Error(`a position id is "<56-hex pool id>:<owner address>", got "${id}"`);
+  return [id.slice(0, i), id.slice(i + 1)];
+}

@@ -44,5 +44,14 @@ pause: _install
 unpause: _install
     npx tsx src/cli.ts unpause
 
+# Start the HTTP API (port API_PORT, default 8787) against the chain in ../.env
+# and the pools in pools.json. Needs no wallet secret.
+api: _install
+    npm run --silent bundle-blueprint && npx tsx src/api/main.ts
+
+# Regenerate openapi.json from the route table in src/api/routes.ts.
+openapi: _install
+    npx tsx src/api/write-openapi.ts
+
 clean:
     @rm -rf node_modules dist

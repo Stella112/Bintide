@@ -104,6 +104,8 @@ Primary build environment: a Docker container (`ubuntu:24.04`, `--init`, 3 GB me
 | `certificate.stakeRegistration` is the Conway certificate with a deposit (certificate 7), witnessed by `{ plutus, redeemer }`; the deprecated `legacyStakeRegistration` (certificate 0) is not used | same file: `CertificateBuilders` |
 | `deserializeDatum` decodes integers as `bigint`, so values above 2^53 keep their precision | checked in the container with a 10^19 field, 2026-12-12 |
 | `BuiltTx` exposes `tx` (CBOR hex), `txHash`, `fee` and `exUnits {mem, steps}`; a build whose scripts exceed the transaction's execution limits throws | `BuiltTxData` in the same file; the throw was observed in `e2e_measure_bin_cap` |
+| A build's payer may be a wallet, a bech32 or hex address (its UTxOs read through the provider), or a snapshot of address and UTxOs; the HTTP API builds for an address | `@meshsdk/transaction` `index.d.ts`: `type Payer = TxWallet \| string \| PayerSnapshotInput` and its comment |
+| `BuiltTx.sign({ signers })` signs with the given signers, else the build's payer when it can sign; `submit()` throws `TxPlanError` `REJECTED` when the ledger refuses the transaction | same file: `SignTxOptions`, and the comments on `sign` and `submit` in `declare class BuiltTx` |
 
 ## UNVERIFIED
 

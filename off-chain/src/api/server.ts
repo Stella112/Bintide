@@ -1,0 +1,54 @@
+// The BinTide HTTP API server (Node only): serves the route table in
+// ./routes.ts over node:http, plus GET /openapi.json. CORS is open so a
+// browser frontend on another port can call it; it holds no keys and only
+// reads the chain and builds unsigned transactions.
+
+import { createServer, type IncomingMessage, type Server } from "node:http";
+
+import { type BinTide } from "../bintide/sdk.js";
+import { openapi } from "./openapi.js";
+import { BadRequest, match, toJson } from "./routes.js";
+
+async function readBody(req: IncomingMessage): Promise<Record<string, string>> {
+  const chunks: Buffer[] = [];
+  for await (const c of req) chunks.push(c as Buffer);
+  if (chunks.length === 0) return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    throw new BadRequest("the body is not JSON");
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new BadRequest("the body must be a JSON object");
+  return Object.fromEntries(Object.entries(parsed).map(([k, v]) => [k, String(v)]));
+}
+
+export function createApiServer(sdk: BinTide): Server {
+  return createServer(async (req, res) => {
+    const send = (status: number, body: unknown) => {
+      res.writeHead(status, {
+        "content-type": "application/json",
+        "access-control-allow-origin": "*",
+        "access-control-allow-headers": "content-type",
+        "access-control-allow-methods": "GET, POST, OPTIONS",
+      });
+      res.end(toJson(body));
+    };
+    try {
+      if (req.method === "OPTIONS") return send(204, {});
+      const url = new URL(req.url ?? "/", "http://localhost");
+      if (req.method === "GET" && url.pathname === "/openapi.json") return send(200, openapi());
+      const found = match(req.method ?? "GET", url.pathname);
+      if (!found) return send(404, { error: `no route ${req.method} ${url.pathname}` });
+      const input: Record<string, string> = {
+        ...Object.fromEntries(url.searchParams),
+        ...(req.method === "POST" ? await readBody(req) : {}),
+        ...found.params,
+      };
+      send(200, await found.route.handler(sdk, input));
+    } catch (e) {
+      if (e instanceof BadRequest) return send(e.status, { error: e.message });
+      send(500, { error: (e as Error)?.message ?? String(e) });
+    }
+  });
+}

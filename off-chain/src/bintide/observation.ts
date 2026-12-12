@@ -20,6 +20,7 @@ import {
   TxBuilder,
   validity,
   type BuiltTx,
+  type Payer,
   type Data,
   type UTxO,
 } from "@meshsdk/core";
@@ -177,6 +178,12 @@ export class BinTideObservation {
     this.address = this.builder.scriptAddress({ code: this.script.code, version: LANGUAGE_VERSION });
   }
 
+  private payerOf(p?: Payer): Payer {
+    const chosen = p ?? this.input.wallet;
+    if (!chosen) throw new Error("no payer: pass a wallet or an address");
+    return chosen;
+  }
+
   get unit() {
     return this.script.hash + OBSERVATION_NFT_NAME;
   }
@@ -206,7 +213,7 @@ export class BinTideObservation {
   }
 
   /** Create the observation: spend the seed, mint the NFT, record the first reading. */
-  create = async (lovelace = 3_000_000n, now?: number): Promise<{ built: BuiltTx; datum: Observation }> => {
+  create = async (lovelace = 3_000_000n, now?: number, payer?: Payer): Promise<{ built: BuiltTx; datum: Observation }> => {
     const seed = this.params.seed;
     const [seedUtxo] = await this.input.provider.fetchUTxOs(seed.txHash, seed.outputIndex);
     if (!seedUtxo) throw new Error("the observation seed UTxO is already spent");
@@ -229,13 +236,13 @@ export class BinTideObservation {
           label: "observation",
         }),
       ],
-      { payer: this.input.wallet },
+      { payer: this.payerOf(payer) },
     );
     return { built, datum };
   };
 
   /** Update the observation with the pool's current price and depth. Anyone may build it. */
-  update = async (now?: number): Promise<{ built: BuiltTx; datum: Observation }> => {
+  update = async (now?: number, payer?: Payer): Promise<{ built: BuiltTx; datum: Observation }> => {
     const current = await this.fetch();
     const { from, until, pool, bins } = await this.reading(now);
     const datum = observe(pool, bins, BigInt(from), this.params.kNear, this.params.kFar, current.datum, this.pool.poolId);
@@ -258,7 +265,7 @@ export class BinTideObservation {
           label: "observation",
         }),
       ],
-      { payer: this.input.wallet },
+      { payer: this.payerOf(payer) },
     );
     return { built, datum };
   };

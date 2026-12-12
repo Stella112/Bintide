@@ -1,0 +1,10 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rootDir": "..",
+    "paths": { "bintide-off-chain": ["../src/index.ts"] }
+  },
+  "include": ["*.ts"],
+  "exclude": ["*.test.ts"]
+}

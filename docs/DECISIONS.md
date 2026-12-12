@@ -131,3 +131,26 @@ Each design decision or ambiguity, with the options, the recommendation, and its
 ## D-22 No admin and no pause on the observation (approved)
 
 - **Decision:** the observation can only be updated by the rule in DESIGN §11.2. Nobody can change its parameters or remove it, and Settings does not gate it, because it only reads the pool and moves no funds.
+
+## D-23 Phase 5 at full scope (approved)
+
+- **Context:** D-1 moved the HTTP API, the OpenAPI file and the demo client to `PROPOSALS.md`.
+- **Decision:** the team asked on 2026-12-12 for phase 5 "as planned, no limiting": the five public actions, the HTTP API with a generated OpenAPI file, the stale-UTxO rebuild and the demo client skeleton are all built. The one exception is action 5, cover: Range Cover is phase 6, so `quoteCover` and `GET /cover/quote` answer "not built" (HTTP 501) until then.
+
+## D-24 How pools are discovered (decided in phase 5)
+
+- **Context:** every pool's scripts are parameterised by its own seed, so pools share no address or policy that a chain query could find them by.
+- **Options:** (a) a registry of deployed pools, each checked on chain; (b) a factory contract that every pool registers with on chain.
+- **Decision: (a).** The registry (`pools.json`, written at deployment) records each pool's seed, Settings reference and reference scripts. `discoverPools` reads each one on chain and returns those it finds, so a stale entry is skipped, never shown as live. (b) is in `PROPOSALS.md`.
+
+## D-25 Where the demo client lives, and its import rule (decided in phase 5)
+
+- **Decision:** `off-chain/demo-client/`, a separate module inside the off-chain component, because the scaffold's golden rule 5 forbids one top-level component importing another's source. It imports the SDK only by its package name, `bintide-off-chain` (in tests resolved to the package entry `src/index.ts`, so it sees the public exports and nothing else). `demo-client/boundary.test.ts` fails on any other import, and `demo-client/tsconfig.json` type-checks it against the entry.
+
+## D-26 What a position is, and what the SDK cannot know (decided in phase 5)
+
+- **Decision:** a position is the share tokens of one pool held at one address; its id is `<pool id>:<owner address>`. Its redemption value is read from the chain. Fees earned and hold value need the amounts deposited, which the chain does not record against an address: the SDK takes them as an optional `entry` and otherwise says so in a warning. Time in range is not tracked. `simulatePosition` is a model: each bin converts fully at its own price when the price crosses it, and future fees are ignored.
+
+## D-27 What slippage means for a bin swap (decided in phase 5)
+
+- **Decision:** a swap transaction is exact: it spends the UTxOs it was quoted on, so if any changed it cannot land, and it can never fill worse than its quote. Slippage applies only when the SDK rebuilds against moved state: the rebuilt quote must still give at least `minReceived` (exact-in) or cost at most `maxPaid` (exact-out). A quote's `validUntil` becomes the transaction's upper validity bound.

@@ -20,6 +20,8 @@ import {
   spend,
   TxBuilder,
   TxWallet,
+  validity,
+  type Payer,
   UTxO,
   withdrawal,
   type BuiltTx,
@@ -290,6 +292,48 @@ export function quoteSwap(pool: PoolState, bins: BinState[], buyBase: boolean, a
   };
 }
 
+/**
+ * Quote an exact-output swap: the least input that buys `amountOut`, walking
+ * the bins in the same order as `quoteSwap`. Each bin is drained before the
+ * next is used, so only the last leg is partial.
+ */
+export function quoteSwapExactOut(pool: PoolState, bins: BinState[], buyBase: boolean, amountOut: bigint): SwapQuote {
+  const c = pool.config;
+  const byIndex = new Map(bins.map((b) => [b.index, b]));
+  const step = buyBase ? 1 : -1;
+  const legs: SwapLeg[] = [];
+  let remaining = amountOut;
+  let fee = 0n;
+  let shortfall: string | undefined;
+  for (let i = pool.activeIndex; remaining > 0n && i >= c.minIndex && i <= c.maxIndex; i += step) {
+    if (!bitIsSet(pool.bins, i - c.minIndex)) continue;
+    const bin = byIndex.get(i);
+    if (!bin) throw new Error(`bin ${i} is in the pool bitmap but was not found on chain`);
+    if (legs.length === c.maxBinsPerSwap) {
+      shortfall = `the swap needs more than ${c.maxBinsPerSwap} bins`;
+      break;
+    }
+    const reserve = buyBase ? bin.x : bin.y;
+    const dOut = remaining < reserve ? remaining : reserve;
+    const dIn = minInFor(dOut, bin.priceNum, c.feeBps, buyBase);
+    legs.push({ bin, dIn, dOut });
+    fee += dIn === 0n ? 0n : feeOf(dIn, c.feeBps);
+    remaining -= dOut;
+  }
+  while (legs.length > 0 && legs.at(-1)!.dIn === 0n && legs.at(-1)!.dOut === 0n) legs.pop();
+  if (legs.length === 0) shortfall ??= "no liquidity on this side of the price";
+  else if (!shortfall && remaining > 0n) shortfall = "not enough liquidity for the whole amount";
+  return {
+    buyBase,
+    amountIn: legs.reduce((s, l) => s + l.dIn, 0n),
+    amountOut: legs.reduce((s, l) => s + l.dOut, 0n),
+    fee,
+    legs,
+    newActive: legs.length ? legs.at(-1)!.bin.index : pool.activeIndex,
+    shortfall,
+  };
+}
+
 function feeOf(dIn: bigint, feeBps: bigint) {
   return (dIn * feeBps + 9_999n) / 10_000n;
 }
@@ -301,7 +345,8 @@ export type BinTideProvider = ChainAccess;
 export type BinTideInput = {
   provider: BinTideProvider;
   network: NetworkInput;
-  wallet: TxWallet;
+  /** The default payer of every build; a build may name another (a wallet or an address). */
+  wallet?: TxWallet;
 };
 
 /** Reads a pool and builds its transactions. Every build returns an UNSIGNED BuiltTx. */
@@ -318,6 +363,12 @@ export class BinTidePool {
     this.builder = new TxBuilder({ network: input.network, provider: input.provider });
     // DESIGN §4.6: script payment credential, no stake credential.
     this.address = this.builder.scriptAddress({ code: this.scripts.spendCode, version: LANGUAGE_VERSION });
+  }
+
+  private payer(p?: Payer): Payer {
+    const chosen = p ?? this.input.wallet;
+    if (!chosen) throw new Error("no payer: pass a wallet or an address");
+    return chosen;
   }
 
   get poolId() {
@@ -394,7 +445,7 @@ export class BinTidePool {
         output({ address: this.address, value: {}, scriptRef: { code: s.swapCode, version: LANGUAGE_VERSION }, label: "swap" }),
       ],
       {
-        payer: this.input.wallet,
+        payer: this.payer(),
         canSelect: (u) => !(u.txHash === seed.txHash && u.outputIndex === seed.outputIndex),
       },
     );
@@ -405,7 +456,7 @@ export class BinTidePool {
    * with an empty bin bitmap, and register the swap script's stake credential
    * (withdraw-0 needs it registered).
    */
-  createPool = async (config: PoolConfig, activeIndex: number, lovelace = 5_000_000n): Promise<BuiltTx> => {
+  createPool = async (config: PoolConfig, activeIndex: number, lovelace = 5_000_000n, payer?: Payer): Promise<BuiltTx> => {
     const refs = await this.refs();
     const seedUtxo = (await this.input.provider.fetchUTxOs(this.deployment.seed.txHash, this.deployment.seed.outputIndex))[0];
     if (!seedUtxo) throw new Error("the seed UTxO is already spent");
@@ -429,12 +480,12 @@ export class BinTidePool {
           witness: { plutus: { reference: refs.swap }, redeemer: { data: mConStr0([]) } },
         }),
       ],
-      { payer: this.input.wallet },
+      { payer: this.payer(payer) },
     );
   };
 
   /** Add the bin at `index`: its price comes from the ladder, its rent from the config. */
-  addBin = async (index: number): Promise<BuiltTx> => {
+  addBin = async (index: number, payer?: Payer): Promise<BuiltTx> => {
     const [refs, pool, settings] = await Promise.all([this.refs(), this.poolState(), this.settingsUtxo()]);
     const c = pool.config;
     const priceNum = ladderPrice(c.basePriceNum, c.stepBps, index);
@@ -469,7 +520,7 @@ export class BinTidePool {
           label: "bin",
         }),
       ],
-      { payer: this.input.wallet },
+      { payer: this.payer(payer) },
     );
   };
 
@@ -486,7 +537,7 @@ export class BinTidePool {
    * Deposit into one bin. A one-sided deposit away from the active bin is a
    * limit order (base above the price, quote below; INVARIANTS H-5).
    */
-  deposit = async (index: number, dx: bigint, dy: bigint): Promise<BuiltTx> => {
+  deposit = async (index: number, dx: bigint, dy: bigint, payer?: Payer): Promise<BuiltTx> => {
     const [refs, pool, settings] = await Promise.all([this.refs(), this.poolState(), this.settingsUtxo()]);
     const c = pool.config;
     const bin = (await this.bins(c)).find((b) => b.index === index);
@@ -524,12 +575,12 @@ export class BinTidePool {
           label: "bin",
         }),
       ],
-      { payer: this.input.wallet },
+      { payer: this.payer(payer) },
     );
   };
 
   /** Burn `shares` of a bin and take the proportional reserves, rounded down. Works while paused. */
-  withdraw = async (index: number, shares: bigint): Promise<BuiltTx> => {
+  withdraw = async (index: number, shares: bigint, payer?: Payer): Promise<BuiltTx> => {
     const [refs, pool] = await Promise.all([this.refs(), this.poolState()]);
     const c = pool.config;
     const bin = (await this.bins(c)).find((b) => b.index === index);
@@ -556,7 +607,7 @@ export class BinTidePool {
           label: "bin",
         }),
       ],
-      { payer: this.input.wallet },
+      { payer: this.payer(payer) },
     );
   };
 
@@ -570,7 +621,7 @@ export class BinTidePool {
    * Build a swap from a quote. The pool state and every bin are spent with
    * `Swap`; the swap script runs once, as a withdrawal of 0, and checks it all.
    */
-  buildSwap = async (pool: PoolState, quote: SwapQuote): Promise<BuiltTx> => {
+  buildSwap = async (pool: PoolState, quote: SwapQuote, payer?: Payer, validUntil?: number): Promise<BuiltTx> => {
     if (quote.legs.length === 0) throw new Error(quote.shortfall ?? "empty swap");
     const [refs, settings] = await Promise.all([this.refs(), this.settingsUtxo()]);
     const c = pool.config;
@@ -614,6 +665,8 @@ export class BinTidePool {
         }),
       ),
     ];
-    return this.builder.build(parts, { payer: this.input.wallet });
+    // A quote's validity window: a signed swap cannot land after it.
+    if (validUntil !== undefined) parts.push(validity({ until: validUntil }) as never);
+    return this.builder.build(parts, { payer: this.payer(payer) });
   };
 }

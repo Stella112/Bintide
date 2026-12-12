@@ -17,9 +17,13 @@ import { describe, expect, it } from "vitest";
 import { hasBundledBlueprint } from "../contract.js";
 import { resolveNetwork, waitForTx, waitUntil } from "../node.js";
 import { launchSettings, ProtocolSettings } from "../settings.js";
-import { ladderPrice, minInFor, shareName } from "./math.js";
+import { ladderPrice, maxOutFor, minInFor, shareName } from "./math.js";
 import { ADA, amountOf, BinTidePool, quoteSwap, type PoolConfig } from "./pool.js";
 import { BinTideObservation, DEMO_OBSERVATION, twap } from "./observation.js";
+import { BinTide, pairKey, StaleQuoteError, type PoolRecord } from "./sdk.js";
+import { createApiServer } from "../api/server.js";
+import { type AddressInfo } from "node:net";
+import { PredictionMarket } from "../../demo-client/market.js";
 
 // Devnet end-to-end test (INVARIANTS E-1): create a pool, add bins, deposit
 // (including one-sided limit orders), swap across three bins, and withdraw a
@@ -492,4 +496,191 @@ const DEMO_MAX_BINS = 20;
     const expected = (p0 * (o1.lastUpdate - o0.lastUpdate) + p2 * (o2.lastUpdate - o1.lastUpdate)) / (o2.lastUpdate - o0.lastUpdate);
     expect(twap(o0, o2)).toBe(expected);
   }, 1_500_000);
+
+  // INVARIANTS E-7 (e2e_competing_swaps_rebuild): two swaps quoted on the same
+  // state. Exactly one of the two transactions built from it lands; the SDK
+  // sees the other's state is stale and rebuilds it against the new state.
+  it("e2e_competing_swaps_rebuild: one stale swap is rejected, the SDK rebuilds it", async () => {
+    const { provider, network, wallet, address, submit, pool, settings, tusdPolicy, tusdName } = await setup();
+    const config: PoolConfig = {
+      base: ADA,
+      quote: { policy: tusdPolicy, name: tusdName },
+      basePriceNum: 400_000_000_000n,
+      stepBps: 50n,
+      feeBps: 30n,
+      minIndex: -200,
+      maxIndex: 200,
+      minFirstDeposit: 1_000_000n * 1_000_000_000_000n,
+      lockedShares: 1_000n,
+      maxBinsPerSwap: DEMO_MAX_BINS,
+      binRent: 2_000_000n,
+    };
+    await submit(await pool.createPool(config, 0));
+    for (const i of [-1, 0]) await submit(await pool.addBin(i));
+    await submit(await pool.deposit(0, 10_000_000n, 0n));
+    await submit(await pool.deposit(-1, 0n, 4_000_000n));
+
+    const record: PoolRecord = { name: "ADA/tUSD", seed: pool.deployment.seed, settings: settings.ref, refScripts: pool.deployment.refScripts! };
+    const pair = { base: ADA, quote: config.quote };
+    const words = MeshWallet.brew() as string[];
+    const walletB = new MeshWallet({ networkId: 0, fetcher: provider, submitter: provider, key: { type: "mnemonic", words } });
+    await walletB.init();
+    const addressB = await walletB.getChangeAddress();
+    await provider.addressTopup(addressB, "1000");
+    await poll(() => provider.fetchAddressUTxOs(addressB), (u) => u.length >= 1);
+    const sdkA = new BinTide({ provider, network, pools: [record], wallet });
+    const sdkB = new BinTide({ provider, network, pools: [record], wallet: walletB });
+
+    // A and B each sell 1 ADA, quoted on the same state: both fill bin -1 at
+    // the same fixed price, so both quote the same output.
+    const request = { pair, side: "sell" as const, amount: 1_000_000n, slippageBps: 50 };
+    const qA = await sdkA.quoteSwap(request);
+    const qB = await sdkB.quoteSwap(request);
+    expect(qA.dependsOn).toEqual(qB.dependsOn);
+    expect(qA.amountOut).toBe(qB.amountOut);
+    const p = ladderPrice(config.basePriceNum, config.stepBps, -1);
+    expect(qB.amountOut).toBe(maxOutFor(1_000_000n, p, config.feeBps, false));
+
+    // Both transactions are built before either is submitted.
+    const txA = await sdkA.buildSwap(qA, wallet);
+    const txB = await sdkB.buildSwap(qB, walletB);
+    await submit(txA);
+
+    // B's transaction spends the pool state A just spent: the ledger refuses it.
+    await txB.sign({ signers: walletB as never });
+    await expect(txB.submit()).rejects.toThrow();
+    // Building from the stale quote is refused before it reaches the chain.
+    await expect(sdkB.buildSwap(qB, walletB)).rejects.toBeInstanceOf(StaleQuoteError);
+
+    // The recovery path: quote again, check the slippage bound, rebuild, submit.
+    const tusdOf = async (a: string) => (await provider.fetchAddressUTxOs(a)).reduce((s, u) => s + amountOf(u, config.quote.policy + config.quote.name), 0n);
+    const result = await sdkB.executeSwap(qB, walletB);
+    await waitForTx(provider, result.txHash, addressB);
+    expect(result.rebuilt).toBe(true);
+    expect(result.attempts).toBe(2);
+    expect(result.quote.dependsOn[0]).not.toEqual(qB.dependsOn[0]);
+    expect(result.quote.amountOut).toBe(qB.amountOut);
+    expect(await tusdOf(addressB)).toBe(qB.amountOut);
+    // Both sales are in bin -1: 4 tUSD less two outputs.
+    const binM1 = (await pool.bins(config)).find((b) => b.index === -1)!;
+    expect(binM1.y).toBe(4_000_000n - qA.amountOut - qB.amountOut);
+    expect((await pool.poolState()).activeIndex).toBe(-1);
+    void address;
+  }, 900_000);
+
+  // INVARIANTS E-8 (e2e_demo_client): the prediction-market demo client, which
+  // imports only the SDK's public entry, discovers its market, reads the odds,
+  // quotes and builds a trade, and looks up a market maker's position.
+  it("e2e_demo_client: the prediction market runs on the SDK's public actions", async () => {
+    const { provider, network, wallet, address, submit, pool, settings, tusdPolicy, tusdName } = await setup();
+    // tYES: TESTNET FIXTURE, the market's YES token, minted by a key-signed native script.
+    const yesScript: NativeScript = { type: "sig", keyHash: resolvePaymentKeyHash(address) };
+    const yesPolicy = resolveNativeScriptHash(yesScript);
+    const yesName = Buffer.from("tYES").toString("hex");
+    // The tUSD policy uses the same script; a different name keeps the assets apart.
+    expect(yesPolicy).toBe(tusdPolicy);
+    const builder = new TxBuilder({ network, provider });
+    await submit(await builder.build([mint.native({ script: yesScript, assets: { [yesName]: 1_000_000_000n } })], { payer: wallet }));
+
+    // Probability levels: 50% at index 0, 10% steps (1000 bps), up to index 7 (97.4%).
+    const config: PoolConfig = {
+      base: { policy: yesPolicy, name: yesName },
+      quote: { policy: tusdPolicy, name: tusdName },
+      basePriceNum: 500_000_000_000n,
+      stepBps: 1_000n,
+      feeBps: 30n,
+      minIndex: -7,
+      maxIndex: 7,
+      minFirstDeposit: 1_000_000n * 1_000_000_000_000n,
+      lockedShares: 1_000n,
+      maxBinsPerSwap: DEMO_MAX_BINS,
+      binRent: 2_000_000n,
+    };
+    await submit(await pool.createPool(config, 0));
+    for (const i of [-1, 0, 1, 2]) await submit(await pool.addBin(i));
+    for (const i of [0, 1, 2]) await submit(await pool.deposit(i, 10_000_000n, 0n)); // YES offered at 50%, 55%, 60.5%
+    await submit(await pool.deposit(-1, 0n, 5_000_000n)); // dollars bid at 45.45%
+
+    const record: PoolRecord = {
+      name: "tYES/tUSD",
+      seed: pool.deployment.seed,
+      settings: settings.ref,
+      refScripts: pool.deployment.refScripts!,
+      fixtures: { [yesPolicy + yesName]: "TESTNET FIXTURE", [tusdPolicy + tusdName]: "TESTNET FIXTURE" },
+    };
+    const sdk = new BinTide({ provider, network, pools: [record] });
+    const pair = { base: config.base, quote: config.quote };
+
+    // 1. Discover.
+    const market = await PredictionMarket.open(sdk, pair, "TESTNET FIXTURE: will the demo market resolve YES?");
+    expect(market.poolId).toBe(pool.poolId);
+    expect(await market.probabilityBps()).toBe(5_000);
+    const odds = await market.odds();
+    expect(odds.map((o) => o.probabilityBps)).toEqual([4_545, 5_000, 5_500, 6_050]);
+    expect(odds.find((o) => o.probabilityBps === 5_500)!.yesOffered).toBe(10_000_000n);
+    expect(odds.find((o) => o.probabilityBps === 4_545)!.dollarsBid).toBe(5_000_000n);
+
+    // 2. Quote: 6 dollars of YES drains the 50% level (10 YES for 5_015_045)
+    // and buys the rest at 55%.
+    const quote = await market.quoteBuyYes(6_000_000n);
+    expect(quote.fillable).toBe(true);
+    expect(quote.legs.map((l) => l.index)).toEqual([0, 1]);
+    expect(quote.legs[0]!.amountIn).toBe(minInFor(10_000_000n, 500_000_000_000n, 30n, true));
+    expect(quote.legs[1]!.amountOut).toBe(maxOutFor(6_000_000n - quote.legs[0]!.amountIn, ladderPrice(500_000_000_000n, 1_000n, 1), 30n, true));
+
+    // 3. Build for an address, sign with that address's wallet, submit.
+    const built = await market.buildTrade(quote, address);
+    await built.sign({ signers: wallet as never });
+    await built.submit();
+    await waitForTx(provider, built.txHash, address);
+    expect(await market.probabilityBps()).toBe(5_500);
+
+    // 4. Position lookup: the market maker's liquidity after the trade.
+    const position = await market.position(address);
+    expect(position).toBeDefined();
+    expect(position!.bins.map((b) => b.index)).toEqual([-1, 0, 1, 2]);
+    const bin0 = position!.bins.find((b) => b.index === 0)!;
+    // Bin 0 sold all its YES: it now holds the dollars paid, fee included.
+    expect(bin0.base).toBe(0n);
+    expect(bin0.quote).toBe((quote.legs[0]!.amountIn * bin0.shares) / bin0.totalShares);
+    expect(position!.inRange).toBe(true);
+
+    // A limit order backing YES at 40% goes in the bin at or below 40%.
+    const back = await market.quoteBackYes(4_000, 2_000_000n);
+    expect(back.fillable).toBe(true);
+    expect(back.index).toBe(-3); // 37.57%; -2 is 41.32%
+    expect(back.binExists).toBe(false);
+
+    // The HTTP API over the same SDK, against the chain: discover, quote, depth,
+    // price and an unsigned swap built for the address.
+    const server = createApiServer(sdk).listen(0);
+    await new Promise((r) => server.once("listening", r));
+    const api = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    try {
+      const key = pairKey(pair);
+      const pools = await (await fetch(`${api}/pools?pair=${key}`)).json();
+      expect(pools.map((x: { poolId: string }) => x.poolId)).toEqual([pool.poolId]);
+      expect(pools[0].fixtures[yesPolicy + yesName]).toBe("TESTNET FIXTURE");
+      const q = await (await fetch(`${api}/quote?pair=${key}&side=sell&amount=1000000`)).json();
+      const direct = await sdk.quoteSwap({ pair, side: "sell", amount: 1_000_000n });
+      expect(q.amountOut).toBe(direct.amountOut.toString());
+      const depth = await (await fetch(`${api}/depth/${key}?size=1000000`)).json();
+      expect(depth.bins.length).toBeGreaterThan(0);
+      expect(depth.buy.kind).toBe("swap");
+      expect((await (await fetch(`${api}/price/${key}`)).json()).activeIndex).toBe(1);
+      const res = await fetch(`${api}/build/swap`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ pair: key, side: "sell", amount: "1000000", address }),
+      });
+      expect(res.status).toBe(200);
+      const b = await res.json();
+      expect(b.tx).toMatch(/^[0-9a-f]+$/);
+      expect(b.quote.amountOut).toBe(direct.amountOut.toString());
+      const positions = await (await fetch(`${api}/positions/${address}`)).json();
+      expect(positions[0].positionId).toBe(`${pool.poolId}:${address}`);
+    } finally {
+      server.close();
+    }
+  }, 900_000);
 });

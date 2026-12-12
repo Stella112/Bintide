@@ -4,15 +4,13 @@ Ideas and prompt items outside the current scope. Nothing here is built, and the
 
 ## Moved out of tier 1 by the scope cut (decision D-1)
 
-The price observation UTxO was on this list until the team moved it back into scope (decision D-18).
+The price observation UTxO was on this list until the team moved it back into scope (decision D-18); the HTTP API, the OpenAPI file and the demo client followed in phase 5 (decision D-23).
 
 | Item | Prompt section | What building it would need |
 |---|---|---|
 | Range Cover contracts: policy lifecycle, locked shares, cover pool, underwriter shares, capacity and withdrawal limits | 3, 6 | Three validators plus the cover checklist in prompt section 9 |
 | PriceSource interface with Pyth on Cardano, freshness check, divergence check and the Held state | 6 | Verifying Pyth's Cardano library and its devnet or preprod behaviour (still UNVERIFIED), or a labelled TESTNET FIXTURE signed feed |
-| HTTP API and generated OpenAPI file | 7 | A server wrapping the SDK's public actions |
-| `simulatePosition` with price scenarios, and the full position risk view | 7 | SDK maths for redemption and hold value across scenarios |
-| External-style prediction-market demo client, plus the import-boundary lint rule | 3, 7 | A second package using only the SDK's public exports |
+| Fees earned, hold value and time in range read from the chain's history, without the provider supplying the amounts deposited (decision D-26) | 7 | An indexer of each address's deposit and withdrawal transactions |
 | Second demo pair (two test tokens) | 3 | A second pool; only useful with the demo client |
 
 ## Tier 2 (from the prompt, after all tier 1 gates)
@@ -23,6 +21,8 @@ The price observation UTxO was on this list until the team moved it back into sc
 - A dollar-checkout client using a test token.
 
 ## Ideas found while designing
+
+- **On-chain pool factory (decision D-24, option b):** pools register with one factory contract, so any app can discover every pool from the chain alone instead of a registry file.
 
 - **Stateless swaps (decision D-3, option b):** drop the pool-state UTxO from swaps so that swaps on different bins do not contend, using reference inputs to prove no skipped liquidity.
 - **Two-way bins:** let the active bin quote both directions with a spread, like the order-book exploration's two-way swaps.

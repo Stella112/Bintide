@@ -215,3 +215,36 @@ Manipulation: moving `active_index` costs a real swap at the bins' fixed prices 
 
 At most `2 * k_far + 1 = 21` bins are referenced. Measured on the devnet (`MEASUREMENTS.md`): an update referencing all 21 costs 8,324,102 memory, 2,496,684,312 steps, 4,733 bytes and a fee of 1,028,609 lovelace; one referencing 4 bins costs 477,482 lovelace.
 
+## 12. SDK and HTTP API (phase 5, decisions D-23 to D-27)
+
+### 12.1 The public actions
+
+`BinTide` in `off-chain/src/bintide/sdk.ts`, exported from the package entry `bintide-off-chain`. Everything else in the package is internal to other apps.
+
+| Action | SDK | HTTP |
+|---|---|---|
+| 1. Discover pools for a pair | `discoverPools(pair?)` | `GET /pools` |
+| 2. Quote a swap, a deposit or a limit order | `quoteSwap` (exact-in or exact-out), `quoteDeposit`, `quoteLimitOrder` | `GET /quote` |
+| 3. Build a transaction from a quote | `buildSwap`, `buildDeposit`, `buildLimitOrder`, `buildAddBin`, `buildWithdraw` | `POST /build/swap`, `/build/deposit`, `/build/limit` |
+| 4. Look up a position | `getPosition(id)`, `getPositions(owner)`, `simulatePosition` | `GET /positions/{owner}` |
+| 5. Buy cover | `quoteCover`: not built (phase 6) | `GET /cover/quote`: 501 |
+| Depth and price signals | `getPoolDepth(pair, size?)`, `getPrice(pair)` | `GET /depth/{pair}`, `GET /price/{pair}` |
+
+Every build returns an unsigned transaction. A build's payer is a wallet or a plain address; the HTTP API takes an address and returns the transaction's CBOR for the client's wallet to sign. The server holds no keys.
+
+### 12.2 Quotes
+
+A swap quote carries: amounts in and out, the fee, `minReceived` and `maxPaid`, the number of bins used and each leg, the new price, the UTxOs it depends on (pool state, then each bin), its validity window, and when it cannot be filled in full, `fillable: false` with a plain `failure` reason. Exact-out walks the bins in the same order as exact-in and drains each before the next, so only the last leg is partial; each leg pays `minInFor`, the same inequality the validator checks.
+
+### 12.3 Stale state (D-27)
+
+`buildSwap` rechecks that every UTxO a quote depends on is still at the pool address, and throws `StaleQuoteError` if one is gone. `executeSwap` builds, signs, rechecks just before submission, and submits; when the quote is stale or the ledger rejects the transaction because its inputs are spent, it quotes again and rebuilds, provided the new quote still meets the original's `minReceived` and `maxPaid`. With `allowPartial`, a rebuild may fill less than the full amount but never below `minReceived`. Devnet test: `e2e_competing_swaps_rebuild`.
+
+### 12.4 Positions (D-26)
+
+A position is one pool's share tokens at one address, id `<pool id>:<owner>`. The view lists each bin held with its shares and the reserves they redeem, the redemption value at the active price, whether it is in range, the observation's age, and each warning on its own line (out of range, stale observation, missing entry). There is no single safety score.
+
+### 12.5 Demo client (D-25)
+
+`off-chain/demo-client/market.ts`, a prediction market: a pool of a YES token (TESTNET FIXTURE) against tUSD (TESTNET FIXTURE), where each bin's price is a probability level. It discovers its market, reads the odds, quotes and builds trades, quotes a limit order backing YES, and looks up a market maker's position, importing only `bintide-off-chain`.
+

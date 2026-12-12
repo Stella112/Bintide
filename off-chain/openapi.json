@@ -1,0 +1,650 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "BinTide API",
+    "version": "0.1.0",
+    "description": "Read pools, quote, and build unsigned transactions for the BinTide bin pool on Cardano. Amounts are decimal strings in the asset's smallest unit; prices are scaled by 10^12, quote per base unit. Generated from off-chain/src/api/routes.ts."
+  },
+  "paths": {
+    "/pools": {
+      "get": {
+        "summary": "Discover pools, optionally for one pair",
+        "operationId": "getPools",
+        "parameters": [
+          {
+            "name": "pair",
+            "in": "query",
+            "required": false,
+            "description": "The pair as \"<base unit>-<quote unit>\"; ADA is \"lovelace\", a token is its policy id and hex name.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The registered pools found on chain: id, pair, active bin and price, fee, bin count, TESTNET FIXTURE labels.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/quote": {
+      "get": {
+        "summary": "Quote a swap, a deposit or a limit order",
+        "operationId": "getQuote",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "description": "What to quote (default swap).",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "swap",
+                "deposit",
+                "limit"
+              ]
+            }
+          },
+          {
+            "name": "pair",
+            "in": "query",
+            "required": false,
+            "description": "The pair as \"<base unit>-<quote unit>\"; ADA is \"lovelace\", a token is its policy id and hex name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "side",
+            "in": "query",
+            "required": false,
+            "description": "buy: pay quote for base; sell: pay base for quote.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "buy",
+                "sell"
+              ]
+            }
+          },
+          {
+            "name": "amount",
+            "in": "query",
+            "required": false,
+            "description": "The input (exact=in) or output (exact=out), in the asset's smallest unit.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "exact",
+            "in": "query",
+            "required": false,
+            "description": "Which side of the swap is exact (default in).",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "in",
+                "out"
+              ]
+            }
+          },
+          {
+            "name": "slippageBps",
+            "in": "query",
+            "required": false,
+            "description": "Tolerance for rebuilding against moved state (default 50).",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "maxBins",
+            "in": "query",
+            "required": false,
+            "description": "Refuse a quote that crosses more bins (default the pool's cap).",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "index",
+            "in": "query",
+            "required": false,
+            "description": "deposit: the bin index.",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "base",
+            "in": "query",
+            "required": false,
+            "description": "deposit: base amount.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "quote",
+            "in": "query",
+            "required": false,
+            "description": "deposit: quote amount.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "price",
+            "in": "query",
+            "required": false,
+            "description": "limit: the limit price, scaled by 10^12.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "swap: amounts, fee, minimum received, maximum paid, bins used, legs, the UTxOs it depends on, its validity window, and a failure reason when it cannot be filled. deposit and limit: bin, price, shares minted, whether the bin exists.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/build/swap": {
+      "post": {
+        "summary": "Build an unsigned swap",
+        "operationId": "postBuildSwap",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The quote it was built from and the unsigned transaction (CBOR hex), its hash and fee. Valid until the quote's validUntil.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The quote cannot be filled; the error says why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "pair",
+                  "side",
+                  "amount",
+                  "address"
+                ],
+                "properties": {
+                  "pair": {
+                    "type": "string",
+                    "description": "The pair as \"<base unit>-<quote unit>\"; ADA is \"lovelace\", a token is its policy id and hex name."
+                  },
+                  "side": {
+                    "type": "string",
+                    "description": "buy: pay quote for base; sell: pay base for quote.",
+                    "enum": [
+                      "buy",
+                      "sell"
+                    ]
+                  },
+                  "amount": {
+                    "type": "string",
+                    "description": "The input (exact=in) or output (exact=out), in the asset's smallest unit."
+                  },
+                  "exact": {
+                    "type": "string",
+                    "description": "Which side of the swap is exact (default in).",
+                    "enum": [
+                      "in",
+                      "out"
+                    ]
+                  },
+                  "slippageBps": {
+                    "type": "integer",
+                    "description": "Tolerance for rebuilding against moved state (default 50)."
+                  },
+                  "maxBins": {
+                    "type": "integer",
+                    "description": "Refuse a quote that crosses more bins (default the pool's cap)."
+                  },
+                  "address": {
+                    "type": "string",
+                    "description": "The wallet address that pays and receives the change (bech32)."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/build/deposit": {
+      "post": {
+        "summary": "Build an unsigned deposit into one bin",
+        "operationId": "postBuildDeposit",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The deposit quote and the unsigned transaction.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The quote cannot be filled; the error says why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "pair",
+                  "index",
+                  "address"
+                ],
+                "properties": {
+                  "pair": {
+                    "type": "string",
+                    "description": "The pair as \"<base unit>-<quote unit>\"; ADA is \"lovelace\", a token is its policy id and hex name."
+                  },
+                  "index": {
+                    "type": "integer",
+                    "description": "The bin index."
+                  },
+                  "base": {
+                    "type": "string",
+                    "description": "Base amount (bins at or above the price)."
+                  },
+                  "quote": {
+                    "type": "string",
+                    "description": "Quote amount (bins at or below the price)."
+                  },
+                  "address": {
+                    "type": "string",
+                    "description": "The wallet address that pays and receives the change (bech32)."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/build/limit": {
+      "post": {
+        "summary": "Build an unsigned limit order (a one-sided deposit away from the price)",
+        "operationId": "postBuildLimit",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The order quote, the step (\"addBin\" when the bin must be created first, then call again; else \"deposit\") and the unsigned transaction.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The quote cannot be filled; the error says why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "pair",
+                  "side",
+                  "price",
+                  "amount",
+                  "address"
+                ],
+                "properties": {
+                  "pair": {
+                    "type": "string",
+                    "description": "The pair as \"<base unit>-<quote unit>\"; ADA is \"lovelace\", a token is its policy id and hex name."
+                  },
+                  "side": {
+                    "type": "string",
+                    "description": "sell: offer base at or above price; buy: offer quote at or below it.",
+                    "enum": [
+                      "buy",
+                      "sell"
+                    ]
+                  },
+                  "price": {
+                    "type": "string",
+                    "description": "The limit price, scaled by 10^12."
+                  },
+                  "amount": {
+                    "type": "string",
+                    "description": "Base to sell or quote to spend."
+                  },
+                  "address": {
+                    "type": "string",
+                    "description": "The wallet address that pays and receives the change (bech32)."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/price/{pair}": {
+      "get": {
+        "summary": "The pool's own price signals",
+        "operationId": "getPricePair",
+        "parameters": [
+          {
+            "name": "pair",
+            "in": "path",
+            "required": true,
+            "description": "The pair as \"<base unit>-<quote unit>\"; ADA is \"lovelace\", a token is its policy id and hex name.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The active bin's price and the pool's price observation (last price, cumulative time-weighted price, depth near the price, age, stale flag). Evidence about this pool only, not a universal oracle.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/depth/{pair}": {
+      "get": {
+        "summary": "Liquidity per bin, and executable quotes for a size",
+        "operationId": "getDepthPair",
+        "parameters": [
+          {
+            "name": "pair",
+            "in": "path",
+            "required": true,
+            "description": "The pair as \"<base unit>-<quote unit>\"; ADA is \"lovelace\", a token is its policy id and hex name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "required": false,
+            "description": "Base amount to quote buying and selling.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Each bin with liquidity (index, price, base, quote, side), the totals, and with size the buy and sell quotes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/positions/{owner}": {
+      "get": {
+        "summary": "The positions an address holds",
+        "operationId": "getPositionsOwner",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "description": "A wallet address (bech32).",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One position per pool: bins and shares, redemption amounts and value, in-range flag, observation age, and warnings listed one by one.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/cover/quote": {
+      "get": {
+        "summary": "Quote on-chain parametric cover for a position (not built)",
+        "operationId": "getCoverQuote",
+        "parameters": [
+          {
+            "name": "positionId",
+            "in": "query",
+            "required": true,
+            "description": "<pool id>:<owner address>.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "termMs",
+            "in": "query",
+            "required": true,
+            "description": "Cover term in ms.",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "cap",
+            "in": "query",
+            "required": true,
+            "description": "Cover cap in lovelace.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Always 501: Range Cover is phase 6 and not built.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Not built.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}
