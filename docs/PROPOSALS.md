@@ -4,9 +4,10 @@ Ideas and prompt items outside the current scope. Nothing here is built, and the
 
 ## Moved out of tier 1 by the scope cut (decision D-1)
 
+The price observation UTxO was on this list until the team moved it back into scope (decision D-18).
+
 | Item | Prompt section | What building it would need |
 |---|---|---|
-| Price observation UTxO (time-weighted price, depth at ±1% and ±5%) | 3, 5 | An observation validator, an update transaction referencing bins, and the three rejection tests from the phase 4 gate |
 | Range Cover contracts: policy lifecycle, locked shares, cover pool, underwriter shares, capacity and withdrawal limits | 3, 6 | Three validators plus the cover checklist in prompt section 9 |
 | PriceSource interface with Pyth on Cardano, freshness check, divergence check and the Held state | 6 | Verifying Pyth's Cardano library and its devnet or preprod behaviour (still UNVERIFIED), or a labelled TESTNET FIXTURE signed feed |
 | HTTP API and generated OpenAPI file | 7 | A server wrapping the SDK's public actions |

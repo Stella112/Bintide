@@ -8,7 +8,7 @@ Every external fact used here is recorded in `docs/VERIFIED.md`. Numbers that ca
 
 A Cardano liquidity pool where every price level ("bin") is its own UTxO. A bin trades at one fixed price. Liquidity providers choose the exact bins they fund and receive a share token per bin. A deposit of one asset into a bin away from the current price acts as a limit order: when the price crosses that bin, the asset converts and the provider earns the swap fee.
 
-Tier 1 scope after the scope cut (decision D-1): one pool for one pair, ADA / tUSD, where **tUSD is a TESTNET FIXTURE** token minted by this repo. Range Cover is kept as two tested pure functions (payout and premium); its contracts, the price observation UTxO and the other items are in `docs/PROPOSALS.md`.
+Tier 1 scope after the scope cut (decision D-1): one pool for one pair, ADA / tUSD, where **tUSD is a TESTNET FIXTURE** token minted by this repo. Range Cover is kept as two tested pure functions (payout and premium); its contracts and the other items are in `docs/PROPOSALS.md`. The price observation UTxO was moved back into scope by the team in phase 4 (decision D-18); its design is section 11.
 
 ## 2. Units and notation
 
@@ -166,3 +166,52 @@ Every swap spends the pool-state UTxO, so **swaps on one pool are serialised**: 
 - Pre-release dependencies: contracts-library-aiken v0.1.0 and `@contracts-library/meshjs` 0.2.0 are marked Beta by their authors.
 - Serialised swaps (section 9) limit throughput to one swap per block per pool.
 - Nothing here has been audited. The cover maths is a model.
+
+## 11. Price observation (phase 4, decisions D-18 to D-22)
+
+**Status: proposed, awaiting the team's approval.** A pool-health signal for this pool only. It is not a universal oracle, and no contract in this repository may use it as the sole price for a payout.
+
+### 11.1 The observation UTxO (one per pool)
+
+At the address of a new validator, `observation`, holding its NFT `#"4f"` ("O") and this datum:
+
+| Field | Meaning |
+|---|---|
+| `pool_id` | the pool it observes |
+| `last_update` | POSIX ms of the last update: the lower bound of that update's validity interval |
+| `last_price` | the pool's price at that update, as `price_num` (scale 10^12): the ladder price of the pool's `active_index` |
+| `cumulative` | the sum of `last_price * elapsed ms` over every update since creation; a time-weighted average over any two updates is `(cumulative_b - cumulative_a) / (time_b - time_a)` |
+| `ask_near`, `ask_far` | base reserves in the bins from `active_index` up to `active_index + k_near` (and `+ k_far`): base a buyer can get within about 1% (and 5%) above the price |
+| `bid_near`, `bid_far` | quote reserves in the bins from `active_index - k_near` (and `- k_far`) up to `active_index`: quote a seller can get within about 1% (and 5%) below the price |
+
+### 11.2 The validator
+
+`observation(pool_id, seed, k_near, k_far, max_window_ms)`, one Aiken multi-validator with two handlers:
+
+- **mint (create, once):** spends `seed`, mints exactly one NFT, and puts it in one output at its own address, with no stake credential and a datum checked as an update from nothing: `cumulative = 0`, and `last_update`, `last_price` and the depths checked as below.
+- **spend (update, by anyone):** the only redeemer is `Update { out_ix }`. The continuing output keeps the address and value (NFT and ADA), and its datum must equal exactly what the rules compute:
+  1. **Validity interval (O-2):** both bounds finite, and `upper - lower <= max_window_ms`. `now` is the lower bound, and `now > last_update` (time only moves forward).
+  2. **Cumulative (O-1):** `cumulative' = cumulative + last_price * (now - last_update)`, `last_update' = now`.
+  3. **Price (O-3):** `last_price' = ladder.price(base_price_num, step_bps, active_index)`, from the pool state, found by the pool NFT among the reference inputs.
+  4. **Depth (O-4):** for every index in `[active - k_far, active + k_far]` whose bit is set in the pool's `bins` bitmap, exactly that bin must be among the reference inputs, found by this pool's beacon. A missing bin rejects the update; a bin of another pool carries another pool's beacon and cannot stand in for one. The four depths are the sums of reserves read from the bins' values, never their datums.
+- **No admin, no pause:** nobody can change the parameters, move the UTxO elsewhere or delete it, and Settings does not gate it. It only reads the pool.
+
+### 11.3 What the time-weighted price means, and its limits
+
+The cumulative value integrates the **sampled** price: between two updates it assumes the price recorded at the first one. Swaps do not update the observation (they would all contend for it; decision D-19), so the average is only as fine as the updates are frequent. Anyone can update it for the transaction fee; the fee is measured in phase 4. The UI shows the time of the last update and flags it as stale after a set age.
+
+Manipulation: moving `active_index` costs a real swap at the bins' fixed prices plus the fee, and the change is weighted by how long it lasts until the next update, which anyone can make right after.
+
+### 11.4 Parameters for the demo pool (decision D-20)
+
+`k_near = 2` and `k_far = 10` bins. With `step_bps = 50` these reach +1.0025% and -0.99% (2 bins), and +5.11% and -4.87% (10 bins), from the active bin's price; the UI states these exact figures, not a round 1% and 5%. `max_window_ms = 300000` (5 minutes; decision D-21).
+
+### 11.5 Transactions
+
+| Transaction | Spends | Mints | Reference inputs | Creates |
+|---|---|---|---|---|
+| Create observation | the seed | the observation NFT | pool state, bins within `k_far` | the observation UTxO |
+| Update | the observation UTxO | | pool state, bins within `k_far` | the observation UTxO with the new datum |
+
+At most `2 * k_far + 1 = 21` bins are referenced. The cost is measured on the devnet in phase 4 and recorded in `MEASUREMENTS.md`.
+
