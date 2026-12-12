@@ -1,6 +1,6 @@
 # BinTide design
 
-Status: **proposed, awaiting team approval** (phase 1). No validator code is written until this document, `INVARIANTS.md` and the open items in `DECISIONS.md` are approved.
+Status: **approved by the team on 2026-12-12** (phase 1 gate). No validator code is written until this document, `INVARIANTS.md` and the open items in `DECISIONS.md` are approved.
 
 Every external fact used here is recorded in `docs/VERIFIED.md`. Numbers that can only come from measurement (execution units, the bin cap per swap) are marked **TO MEASURE (phase 2)** and are not guessed.
 

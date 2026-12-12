@@ -1,6 +1,6 @@
 # BinTide invariants
 
-Status: **proposed, awaiting review** (phase 1). This is the reviewer's checklist for every validator: each invariant names the validator that enforces it and the test that must prove it. Tests are written as attempts to break the contract. A planned test name is a commitment, not evidence; `docs/SECURITY.md` (phase 2 onward) tracks which tests exist and pass.
+Status: **approved by the team on 2026-12-12** (phase 1 gate); validator review by the Aiken engineer continues alongside phase 2. This is the reviewer's checklist for every validator: each invariant names the validator that enforces it and the test that must prove it. Tests are written as attempts to break the contract. A planned test name is a commitment, not evidence; `docs/SECURITY.md` (phase 2 onward) tracks which tests exist and pass.
 
 Section references are to `docs/DESIGN.md`.
 
