@@ -33,6 +33,13 @@ test-integration:
     @echo '{{BOLD + CYAN}}▶ devnet · integration test · Yaci DevKit{{NORMAL}}'
     @just -f devnet/Justfile test
 
+# --- Frontend (one command) ---
+# Starts the off-chain component's server: the frontend and the HTTP API on
+# http://localhost:8787, for the chain in .env and the pools in
+# off-chain/pools.json. Long-running, so it is not part of build or test.
+frontend:
+    @just -f off-chain/Justfile frontend
+
 # --- Aggregate tasks ---
 build: build-on-chain build-off-chain
     @echo '{{BOLD + GREEN}}✓ Build complete{{NORMAL}}'

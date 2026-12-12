@@ -186,3 +186,15 @@ Each design decision or ambiguity, with the options, the recommendation, and its
 - **Changes:** (1) one `cover` validator instead of `cover_pool` and `cover_policy`; (2) `term_cover` dropped, so total cover is capped per pair, not per term; (3) the capacity check is `reserved <= capital + premium`; (4) Hold is a separate action instead of a blocked Settle; (5) the entry amounts are checked on chain at purchase (V-11, a tightening). Details in DESIGN §13.5.
 - **Options for (2):** keep the per-pair cap only (recommended for tier 1: the demo has one term length in practice); or add a per-term bucket to the cover-pool datum, which costs a datum change and more tests.
 - **Recommendation:** accept (1), (3), (4), (5); accept (2) as a stated gap in the README.
+
+## D-35 Frontend: static pages served by the API server, signed by a CIP-30 wallet (phase 7)
+
+- **Context:** the scaffold has no frontend component; the prompt asks for one command, and to prefer tools already in the project.
+- **Decision:** plain HTML, CSS and JavaScript in `off-chain/web/`, with no framework and no build step, served by the existing HTTP API server (`node:http`) on one port. `just frontend` starts it. Transactions are built by the API unsigned; the user's browser wallet signs through CIP-30 (`signTx(tx, true)` returns a witness set) and `POST /submit` adds the witnesses and submits. The server never holds a key. No dependency is added.
+- **Why not a framework:** a bundler and a framework would add dependencies and a build step for five screens; the API already does the work.
+- **Top-level recipe:** `just frontend` delegates to the off-chain component's recipe. It is long-running, so it is not part of `build` or `test`, and it is not a `dev` aggregate (AGENTS.md rule 4).
+
+## D-36 Where TESTNET FIXTURE prices live, and the feed key file (phase 7)
+
+- **Found while testing:** prices published to the deployer's wallet address were spent by that wallet's next transaction (coin selection), so the external price disappeared.
+- **Decision:** prices are published to the enterprise address of the feed key itself (`feedAddress` in `cover.ts`); only the feed key could spend there, and no wallet does. `just deploy` generates the feed key into `feed-key.pem` (mode 600, gitignored by `*.pem`) when it does not exist; it is a test signing key for the fixture feed, never a wallet key, and is never printed. `just feed [price]` publishes a new price with it.

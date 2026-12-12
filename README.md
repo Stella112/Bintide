@@ -24,6 +24,14 @@ just test     # Build the blueprint, then run every component's tests in order
 just clean    # Remove build artifacts
 ```
 
+## Frontend (one command)
+
+```bash
+just frontend   # http://localhost:8787: pool depth, swap, deposit and limit order, position and cover, cover-pool solvency
+```
+
+It serves the pages and the HTTP API from one process, for the chain in `.env` and the pools in `off-chain/pools.json` (written by `just -f off-chain/Justfile deploy`). Connect a CIP-30 wallet set to a test network; the server builds unsigned transactions and never holds a key. tUSD, tYES and the external price feed are **TESTNET FIXTURE**s, labelled on every screen. Range Cover is on-chain parametric cover: not insurance, not audited.
+
 ## Development
 
 `build`, `test`, and `clean` run from the top level. Some components also expose a long-running `dev` — a watch mode, a local devnet, or a REPL. Not every component has one (it's optional), so check with `just -f <dir>/Justfile --list` and run it directly, e.g. `just -f <dir>/Justfile dev`.

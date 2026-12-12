@@ -323,3 +323,17 @@ Then, unless the divergence rule holds it: the payout goes to `owner`, the share
 - **Policy NFT name:** `"50" ++ blake2b_224(tx id ++ be16(output index))` of the spent cover-pool UTxO.
 - **Script size:** 7,414 bytes, attached in full to each cover transaction (no reference script yet).
 
+## 14. Frontend and risk view (phase 7, decisions D-35, D-36)
+
+`just frontend` starts one server: the HTTP API and the pages in `off-chain/web/`, at http://localhost:8787, for the chain in `.env` and the pools in `off-chain/pools.json` (written by `just deploy`). A CIP-30 browser wallet on a test network signs; the server builds unsigned transactions and holds no keys.
+
+| Screen | What it shows | API |
+|---|---|---|
+| Pool depth | The pool's active price, its time-weighted observation (age, stale flag, depth at the near and far ranges) and the TESTNET FIXTURE external price, as three separate signals with their divergence; liquidity per bin | `/price/{pair}`, `/depth/{pair}` |
+| Swap | Quote (amounts, fee, minimum received, bins used, legs, price after, validity) and sign | `/quote`, `/build/swap`, `/submit` |
+| Deposit and limit order | Shares minted, role of the bin; a limit order creates its bin first when needed | `/quote`, `/build/deposit`, `/build/limit` |
+| Position and cover | Bins, shares and redemption, in-range flag, hold comparison, each warning listed separately, stress scenarios at -30% to +30%, cover status (active or held, cap, expiry) with settle and hold, and buying cover from a quote | `/positions/{owner}`, `/simulate`, `/cover/quote`, `/build/cover`, `/build/settle`, `/build/hold` |
+| Cover pool | Underwriter capital, liabilities, utilisation (flagged at 80%), capacity, what can be withdrawn | `/cover/pool/{pair}` |
+
+A banner on every screen names the TESTNET FIXTUREs (tUSD, tYES, the price feed), calls Range Cover on-chain parametric cover and says it is not insurance and not audited; fixture assets carry a badge wherever their amounts appear.
+

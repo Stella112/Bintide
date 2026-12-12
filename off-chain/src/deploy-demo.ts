@@ -1,0 +1,233 @@
+// Deploy the BinTide demo (Node only): the Settings instance, the TESTNET
+// FIXTURE tokens (tUSD, tYES), the ADA/tUSD pool with bins and liquidity, its
+// price observation and Range Cover pool with a first TESTNET FIXTURE price,
+// and the tYES/tUSD prediction-market pool. Returns the pool registry the API
+// reads (pools.json) and a record of every address, policy id and
+// transaction hash (deployment.json), all taken from the chain.
+//
+// Used by `just deploy` (src/deploy.ts) on preprod or a devnet, and by the
+// frontend smoke test on a devnet.
+
+import {
+  mint,
+  resolveNativeScriptHash,
+  resolvePaymentKeyHash,
+  TxBuilder,
+  type BuiltTx,
+  type NativeScript,
+  type NetworkInput,
+  type TxWallet,
+  type UTxO,
+} from "@meshsdk/core";
+
+import { type ChainAccess } from "./contract.js";
+import { launchSettings, ProtocolSettings, type SettingsDeployment } from "./settings.js";
+import { amountOf, ADA, BinTidePool, type OutRef, type PoolConfig } from "./bintide/pool.js";
+import { BinTideObservation, DEMO_OBSERVATION } from "./bintide/observation.js";
+import { BinTideCover, DEMO_COVER, feedAddress } from "./bintide/cover.js";
+import { type PoolRecord } from "./bintide/sdk.js";
+import { type FeedKey, signFeed } from "./fixture-feed.js";
+import { chainTime } from "./settings.js";
+
+export type DeployContext = {
+  provider: ChainAccess;
+  network: NetworkInput;
+  wallet: TxWallet;
+  address: string;
+  /** Sign, submit and wait until the transaction is on chain; returns its hash. */
+  submit: (b: BuiltTx) => Promise<string>;
+  feedKey: FeedKey;
+  /** Cover grace period in ms (DESIGN §13: 24 h; 1 h on a devnet). */
+  graceMs: bigint;
+  log?: (line: string) => void;
+};
+
+export type Deployment = {
+  network: string;
+  deployedAt: string;
+  wallet: string;
+  /** Every TESTNET FIXTURE this deployment minted or signs with. */
+  fixtures: Record<string, string>;
+  settings: { address: string; policyId: string; tokenName: string; launchTx: string; deployment: SettingsDeployment };
+  tokens: { tUSD: string; tYES: string; mintTx: string };
+  pools: {
+    name: string;
+    poolId: string;
+    address: string;
+    swapScriptHash: string;
+    seed: OutRef;
+    refScripts: { policy: OutRef; spend: OutRef; swap: OutRef };
+    txs: Record<string, string>;
+    observation?: { scriptHash: string; address: string; createTx: string };
+    cover?: { scriptHash: string; address: string; feedKey: string; feedAddress: string; createTx: string; depositTx: string; feedTx: string };
+  }[];
+};
+
+const S = 1_000_000_000_000n;
+const ref = (u: UTxO): OutRef => ({ txHash: u.input.txHash, outputIndex: u.input.outputIndex });
+
+/** The wallet's largest UTxO, to seed a one-shot policy (it is spent by the create transaction). */
+async function seedUtxo(ctx: DeployContext): Promise<UTxO> {
+  const all = await ctx.provider.fetchAddressUTxOs(ctx.address);
+  const u = all.sort((a, b) => Number(amountOf(b, "lovelace") - amountOf(a, "lovelace")))[0];
+  if (!u || amountOf(u, "lovelace") < 50_000_000n) throw new Error("the wallet needs a UTxO of at least 50 ADA to seed a pool");
+  return u;
+}
+
+async function deployPool(ctx: DeployContext, settingsRef: PoolRecord["settings"]) {
+  const seed = ref(await seedUtxo(ctx));
+  const draft = new BinTidePool({ provider: ctx.provider, network: ctx.network, wallet: ctx.wallet }, { seed, settings: settingsRef });
+  const deployTx = await ctx.submit(await draft.deployScripts());
+  const deployed = await ctx.provider.fetchUTxOs(deployTx);
+  const byHash = (h: string) => {
+    const u = deployed.find((o) => o.output.scriptHash === h);
+    if (!u) throw new Error(`reference script ${h} not in ${deployTx}`);
+    return ref(u);
+  };
+  const s = draft.scripts;
+  const refScripts = { policy: byHash(s.poolId), spend: byHash(s.spendHash), swap: byHash(s.swapHash) };
+  const pool = new BinTidePool({ provider: ctx.provider, network: ctx.network, wallet: ctx.wallet }, { seed, settings: settingsRef, refScripts });
+  return { pool, seed, refScripts, deployTx };
+}
+
+export async function deployDemo(ctx: DeployContext, networkName: string): Promise<{ pools: PoolRecord[]; deployment: Deployment }> {
+  const log = ctx.log ?? (() => {});
+  const wb = { provider: ctx.provider, network: ctx.network, wallet: ctx.wallet };
+
+  // Settings (pause flag), unpaused, owned by this wallet's key.
+  const launch = await launchSettings({ ...wb, applyDelay: 0 });
+  const launchTx = await ctx.submit(launch.built);
+  const settingsRef = new ProtocolSettings({ ...wb, deployment: launch.deployment }).ref;
+  log(`settings ${settingsRef.address} (${launchTx})`);
+
+  // TESTNET FIXTURE tokens, minted by a script this wallet's key signs.
+  const script: NativeScript = { type: "sig", keyHash: resolvePaymentKeyHash(ctx.address) };
+  const policy = resolveNativeScriptHash(script);
+  const tusdName = Buffer.from("tUSD").toString("hex");
+  const yesName = Buffer.from("tYES").toString("hex");
+  const tusd = { policy, name: tusdName };
+  const tyes = { policy, name: yesName };
+  const builder = new TxBuilder({ network: ctx.network, provider: ctx.provider });
+  const mintTx = await ctx.submit(
+    await builder.build([mint.native({ script, assets: { [tusdName]: 1_000_000_000_000n, [yesName]: 1_000_000_000n } })], { payer: ctx.wallet }),
+  );
+  log(`TESTNET FIXTURE tokens tUSD, tYES under ${policy} (${mintTx})`);
+  const fixtures = { [policy + tusdName]: "TESTNET FIXTURE", [policy + yesName]: "TESTNET FIXTURE" };
+
+  const deployment: Deployment = {
+    network: networkName,
+    deployedAt: new Date().toISOString(),
+    wallet: ctx.address,
+    fixtures: { ...fixtures, "price feed": "TESTNET FIXTURE (Ed25519 key, public half below)" },
+    settings: { ...settingsRef, launchTx, deployment: launch.deployment },
+    tokens: { tUSD: policy + tusdName, tYES: policy + yesName, mintTx },
+    pools: [],
+  };
+  const records: PoolRecord[] = [];
+
+  // ---- ADA/tUSD: bins -5..5, ADA above the price, tUSD below.
+  {
+    const { pool, seed, refScripts, deployTx } = await deployPool(ctx, settingsRef);
+    const config: PoolConfig = {
+      base: ADA,
+      quote: tusd,
+      basePriceNum: 400_000_000_000n, // 0.40 tUSD per ADA
+      stepBps: 50n,
+      feeBps: 30n,
+      minIndex: -200,
+      maxIndex: 200,
+      minFirstDeposit: 1_000_000n * S,
+      lockedShares: 1_000n,
+      maxBinsPerSwap: 20,
+      binRent: 2_000_000n,
+    };
+    const txs: Record<string, string> = { deployScripts: deployTx };
+    txs.createPool = await ctx.submit(await pool.createPool(config, 0));
+    for (const i of [-5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5]) txs[`addBin${i}`] = await ctx.submit(await pool.addBin(i));
+    for (const i of [0, 1, 2, 3, 4, 5]) txs[`deposit${i}`] = await ctx.submit(await pool.deposit(i, 20_000_000n, 0n));
+    for (const i of [-5, -4, -3, -2, -1]) txs[`deposit${i}`] = await ctx.submit(await pool.deposit(i, 0n, 8_000_000n));
+    log(`ADA/tUSD pool ${pool.poolId} at ${pool.address}`);
+
+    const obsParams = { seed: ref(await seedUtxo(ctx)), ...DEMO_OBSERVATION };
+    const obs = new BinTideObservation(wb, pool, obsParams);
+    const obsTx = await ctx.submit((await obs.create()).built);
+    log(`observation ${obs.address} (${obsTx})`);
+
+    const coverSeed = ref(await seedUtxo(ctx));
+    const cover = new BinTideCover(wb, pool, obs, coverSeed, {
+      poolId: pool.poolId,
+      observationHash: obs.script.hash,
+      feedKey: ctx.feedKey.publicKeyHex,
+      ...DEMO_COVER,
+      graceMs: ctx.graceMs,
+    });
+    const coverTx = await ctx.submit(await cover.create());
+    const depositTx = await ctx.submit((await cover.underwriterDeposit(200_000_000n)).built);
+    // TESTNET FIXTURE price: the pool's observed price (ADA in tUSD), as lovelace per unit.
+    const o = (await obs.fetch()).datum;
+    const feed = signFeed(ctx.feedKey, pool.poolId, S, (S * S) / o.lastPrice, BigInt(await chainTime(ctx.provider)));
+    const feedAt = feedAddress(ctx.feedKey.publicKeyHex);
+    const feedTx = await ctx.submit(await cover.publishFeed(feed, feedAt));
+    log(`cover pool ${cover.address} (${coverTx}); 200 ADA underwritten (${depositTx}); fixture price (${feedTx})`);
+
+    records.push({
+      name: "ADA/tUSD",
+      seed,
+      settings: settingsRef,
+      refScripts,
+      observation: obsParams,
+      cover: {
+        seed: coverSeed,
+        feedKey: ctx.feedKey.publicKeyHex,
+        feedAddress: feedAt,
+        params: { graceMs: ctx.graceMs.toString() },
+      },
+      fixtures,
+    });
+    deployment.pools.push({
+      name: "ADA/tUSD",
+      poolId: pool.poolId,
+      address: pool.address,
+      swapScriptHash: pool.scripts.swapHash,
+      seed,
+      refScripts,
+      txs,
+      observation: { scriptHash: obs.script.hash, address: obs.address, createTx: obsTx },
+      cover: { scriptHash: cover.script.hash, address: cover.address, feedKey: ctx.feedKey.publicKeyHex, feedAddress: feedAt, createTx: coverTx, depositTx, feedTx },
+    });
+  }
+
+  // ---- tYES/tUSD: the prediction market. 50% at index 0, 10% steps.
+  {
+    const { pool, seed, refScripts, deployTx } = await deployPool(ctx, settingsRef);
+    const config: PoolConfig = {
+      base: tyes,
+      quote: tusd,
+      basePriceNum: 500_000_000_000n,
+      stepBps: 1_000n,
+      feeBps: 30n,
+      minIndex: -7,
+      maxIndex: 7,
+      minFirstDeposit: 1_000_000n * S,
+      lockedShares: 1_000n,
+      maxBinsPerSwap: 20,
+      binRent: 2_000_000n,
+    };
+    const txs: Record<string, string> = { deployScripts: deployTx };
+    txs.createPool = await ctx.submit(await pool.createPool(config, 0));
+    for (const i of [-2, -1, 0, 1, 2]) txs[`addBin${i}`] = await ctx.submit(await pool.addBin(i));
+    for (const i of [0, 1, 2]) txs[`deposit${i}`] = await ctx.submit(await pool.deposit(i, 10_000_000n, 0n));
+    for (const i of [-2, -1]) txs[`deposit${i}`] = await ctx.submit(await pool.deposit(i, 0n, 5_000_000n));
+    log(`tYES/tUSD pool ${pool.poolId} at ${pool.address}`);
+    records.push({ name: "tYES/tUSD", seed, settings: settingsRef, refScripts, fixtures });
+    deployment.pools.push({ name: "tYES/tUSD", poolId: pool.poolId, address: pool.address, swapScriptHash: pool.scripts.swapHash, seed, refScripts, txs });
+  }
+
+  return { pools: records, deployment };
+}
+
+/** TESTNET FIXTURE: publish a new signed price for a pool, as `quotePerBase` (scaled 10^12). */
+export async function publishPrice(ctx: Pick<DeployContext, "provider" | "submit" | "address" | "feedKey">, cover: BinTideCover, quotePerBase: bigint): Promise<string> {
+  const feed = signFeed(ctx.feedKey, cover.params.poolId, S, (S * S) / quotePerBase, BigInt(await chainTime(ctx.provider)));
+  return ctx.submit(await cover.publishFeed(feed, feedAddress(ctx.feedKey.publicKeyHex)));
+}

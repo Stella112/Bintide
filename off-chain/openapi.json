@@ -715,6 +715,271 @@
         }
       }
     },
+    "/build/settle": {
+      "post": {
+        "summary": "Build an unsigned cover settlement at the latest TESTNET FIXTURE price",
+        "operationId": "postBuildSettle",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The payout, hold and redemption values (lovelace) and the unsigned transaction. Before the term the owner's wallet must pay and sign; after it anyone may, and the payout still goes to the owner. Refused (422) while the divergence rule holds the payout.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The quote cannot be filled; the error says why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "poolId",
+                  "policy",
+                  "address"
+                ],
+                "properties": {
+                  "poolId": {
+                    "type": "string",
+                    "description": "The pool id."
+                  },
+                  "policy": {
+                    "type": "string",
+                    "description": "The policy NFT's asset name (hex)."
+                  },
+                  "address": {
+                    "type": "string",
+                    "description": "The wallet address that pays and receives the change (bech32)."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/build/hold": {
+      "post": {
+        "summary": "Build an unsigned hold: moves a policy to Held while the divergence rule blocks its payout",
+        "operationId": "postBuildHold",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The unsigned transaction.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The quote cannot be filled; the error says why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "poolId",
+                  "policy",
+                  "address"
+                ],
+                "properties": {
+                  "poolId": {
+                    "type": "string",
+                    "description": "The pool id."
+                  },
+                  "policy": {
+                    "type": "string",
+                    "description": "The policy NFT's asset name (hex)."
+                  },
+                  "address": {
+                    "type": "string",
+                    "description": "The wallet address that pays and receives the change (bech32)."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/submit": {
+      "post": {
+        "summary": "Submit a transaction with the witness set a browser wallet returned",
+        "operationId": "postSubmit",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The submitted transaction's hash. The server adds the witnesses; it never holds a key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The quote cannot be filled; the error says why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "tx",
+                  "witness"
+                ],
+                "properties": {
+                  "tx": {
+                    "type": "string",
+                    "description": "The unsigned transaction a build route returned (CBOR hex)."
+                  },
+                  "witness": {
+                    "type": "string",
+                    "description": "The witness set from the wallet's CIP-30 signTx(tx, true) (CBOR hex)."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/simulate": {
+      "get": {
+        "summary": "A position's value at several prices (a model)",
+        "operationId": "getSimulate",
+        "parameters": [
+          {
+            "name": "positionId",
+            "in": "query",
+            "required": true,
+            "description": "<pool id>:<owner address>.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "prices",
+            "in": "query",
+            "required": true,
+            "description": "Comma-separated prices, quote per base scaled by 10^12.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "entryBase",
+            "in": "query",
+            "required": false,
+            "description": "Base deposited, for the hold value.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "entryQuote",
+            "in": "query",
+            "required": false,
+            "description": "Quote deposited, for the hold value.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "For each price: base and quote the position would hold, its value in quote, and with an entry the hold value. Each bin converts at its own price; future fees and other providers are ignored.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/cover/pool/{pair}": {
       "get": {
         "summary": "The cover pool's solvency",

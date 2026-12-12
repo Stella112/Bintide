@@ -3,7 +3,10 @@
 // browser frontend on another port can call it; it holds no keys and only
 // reads the chain and builds unsigned transactions.
 
+import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server } from "node:http";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { type BinTide } from "../bintide/sdk.js";
 import { openapi } from "./openapi.js";
@@ -23,7 +26,17 @@ async function readBody(req: IncomingMessage): Promise<Record<string, string>> {
   return Object.fromEntries(Object.entries(parsed).map(([k, v]) => [k, String(v)]));
 }
 
-export function createApiServer(sdk: BinTide): Server {
+/** The frontend's files (off-chain/web), served as they are: no build step. */
+export const WEB_DIR = fileURLToPath(new URL("../../web", import.meta.url));
+const WEB_FILES: Record<string, [string, string]> = {
+  "/": ["index.html", "text/html; charset=utf-8"],
+  "/index.html": ["index.html", "text/html; charset=utf-8"],
+  "/app.js": ["app.js", "text/javascript; charset=utf-8"],
+  "/style.css": ["style.css", "text/css; charset=utf-8"],
+};
+
+export function createApiServer(sdk: BinTide, options: { webDir?: string | null } = {}): Server {
+  const webDir = options.webDir === undefined ? WEB_DIR : options.webDir;
   return createServer(async (req, res) => {
     const send = (status: number, body: unknown) => {
       res.writeHead(status, {
@@ -38,6 +51,12 @@ export function createApiServer(sdk: BinTide): Server {
       if (req.method === "OPTIONS") return send(204, {});
       const url = new URL(req.url ?? "/", "http://localhost");
       if (req.method === "GET" && url.pathname === "/openapi.json") return send(200, openapi());
+      const file = WEB_FILES[url.pathname];
+      if (req.method === "GET" && file && webDir) {
+        // Only these fixed files: no path from the request reaches the file system.
+        res.writeHead(200, { "content-type": file[1], "cache-control": "no-cache" });
+        return res.end(readFileSync(join(webDir, file[0])));
+      }
       const found = match(req.method ?? "GET", url.pathname);
       if (!found) return send(404, { error: `no route ${req.method} ${url.pathname}` });
       const input: Record<string, string> = {

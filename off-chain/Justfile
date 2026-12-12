@@ -44,10 +44,27 @@ pause: _install
 unpause: _install
     npx tsx src/cli.ts unpause
 
-# Start the HTTP API (port API_PORT, default 8787) against the chain in ../.env
-# and the pools in pools.json. Needs no wallet secret.
+# Start the frontend and the HTTP API on one port (API_PORT, default 8787)
+# against the chain in ../.env and the pools in pools.json. Needs no wallet
+# secret: a browser wallet signs.
 api: _install
     npm run --silent bundle-blueprint && npx tsx src/api/main.ts
+
+# The same server, named for what a user opens: http://localhost:8787
+frontend: api
+
+# Deploy the demo (Settings, TESTNET FIXTURE tokens, both pools, the
+# observation, the cover pool and a first fixture price) and write pools.json,
+# deployment.json and settings.json. Test networks only. Pass --devnet for a
+# local devnet with a throwaway wallet; otherwise MNEMONIC in .env.local signs.
+deploy *args: _install
+    npm run --silent bundle-blueprint && npx tsx src/deploy.ts {{args}}
+
+# Publish a TESTNET FIXTURE price for the ADA/tUSD pool (tUSD per ADA, e.g.
+# 0.42; default: the pool's observed price). Cover settles only at a price
+# under 10 minutes old.
+feed *price: _install
+    npm run --silent bundle-blueprint && npx tsx src/feed.ts {{price}}
 
 # Regenerate openapi.json from the route table in src/api/routes.ts.
 openapi: _install

@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BinTide</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <h1>BinTide</h1>
+      <span class="tag">bin pool on Cardano</span>
+    </div>
+    <div class="controls">
+      <label>Pool <select id="pool"></select></label>
+      <span id="wallet-box">
+        <select id="wallet-list" aria-label="Wallet"></select>
+        <button id="connect">Connect wallet</button>
+      </span>
+      <span id="wallet-addr" class="mono muted"></span>
+    </div>
+  </header>
+
+  <div class="fixture-banner" id="fixture-banner">
+    <strong>TESTNET FIXTURE</strong> &mdash; this runs on a Cardano test network. <span id="fixture-assets">tUSD</span> and the external price feed are TESTNET FIXTUREs minted and signed by this project; they have no value.
+    Range Cover is <strong>on-chain parametric cover</strong>: it pays a formula, it is not insurance, and nothing here is audited.
+  </div>
+
+  <nav>
+    <button data-tab="pool" class="active">Pool depth</button>
+    <button data-tab="swap">Swap</button>
+    <button data-tab="deposit">Deposit &amp; limit order</button>
+    <button data-tab="position">Position &amp; cover</button>
+    <button data-tab="solvency">Cover pool</button>
+  </nav>
+
+  <main>
+    <div id="status" class="status" role="status" aria-live="polite"></div>
+
+    <!-- Pool depth and the two separate price signals -->
+    <section id="tab-pool" class="tab active">
+      <div class="cards">
+        <div class="card">
+          <h3>Pool price (active bin)</h3>
+          <div class="big" id="p-active">&ndash;</div>
+          <div class="muted" id="p-active-sub"></div>
+        </div>
+        <div class="card">
+          <h3>Pool observation (time-weighted)</h3>
+          <div class="big" id="p-obs">&ndash;</div>
+          <div class="muted" id="p-obs-sub"></div>
+        </div>
+        <div class="card fixture">
+          <h3>External price <span class="badge">TESTNET FIXTURE</span></h3>
+          <div class="big" id="p-ext">&ndash;</div>
+          <div class="muted" id="p-ext-sub"></div>
+        </div>
+      </div>
+      <p class="note">These are separate signals. The pool's own price is evidence about this pool only, not a universal oracle; the external price is a signed TESTNET FIXTURE feed.</p>
+      <h2>Liquidity by bin</h2>
+      <div id="depth" class="depth"></div>
+      <div class="legend"><span class="sw ask"></span> base offered (asks) <span class="sw bid"></span> quote offered (bids) <span class="sw active"></span> active bin</div>
+      <table id="depth-table"><thead><tr><th>Bin</th><th>Price</th><th>Base</th><th>Quote</th><th>Side</th></tr></thead><tbody></tbody></table>
+    </section>
+
+    <!-- Swap -->
+    <section id="tab-swap" class="tab">
+      <form id="swap-form" class="form">
+        <label>Side
+          <select name="side"><option value="buy">Buy base (pay quote)</option><option value="sell">Sell base (receive quote)</option></select>
+        </label>
+        <label>Amount <input name="amount" required inputmode="decimal" placeholder="10"></label>
+        <label>Exact
+          <select name="exact"><option value="in">input</option><option value="out">output</option></select>
+        </label>
+        <label>Max bins <input name="maxBins" inputmode="numeric" placeholder="pool cap"></label>
+        <button type="submit">Quote</button>
+      </form>
+      <div id="swap-quote" class="quote"></div>
+    </section>
+
+    <!-- Deposit and limit order -->
+    <section id="tab-deposit" class="tab">
+      <h2>Deposit into a bin</h2>
+      <form id="deposit-form" class="form">
+        <label>Bin index <input name="index" required inputmode="numeric" placeholder="0"></label>
+        <label>Base amount <input name="base" inputmode="decimal" placeholder="0"></label>
+        <label>Quote amount <input name="quote" inputmode="decimal" placeholder="0"></label>
+        <button type="submit">Quote deposit</button>
+      </form>
+      <div id="deposit-quote" class="quote"></div>
+      <h2>Limit order</h2>
+      <p class="note">A one-sided deposit away from the price: it fills when swaps cross the bin, and earns the fee.</p>
+      <form id="limit-form" class="form">
+        <label>Side
+          <select name="side"><option value="sell">Sell base at or above</option><option value="buy">Buy base at or below</option></select>
+        </label>
+        <label>Price (quote per base) <input name="price" required inputmode="decimal" placeholder="0.45"></label>
+        <label>Amount <input name="amount" required inputmode="decimal" placeholder="5"></label>
+        <button type="submit">Quote order</button>
+      </form>
+      <div id="limit-quote" class="quote"></div>
+    </section>
+
+    <!-- Position, stress scenarios and cover -->
+    <section id="tab-position" class="tab">
+      <p class="muted" id="position-hint">Connect a wallet to see its position.</p>
+      <div id="position"></div>
+      <h2>Stress scenarios</h2>
+      <p class="note">A model: each bin converts fully at its own price when the price crosses it; future fees and other providers are ignored. Values are in the quote asset. The demo pool's base asset is ADA, so a position's value in tUSD moves with the ADA price.</p>
+      <form id="entry-form" class="form small">
+        <label>Base deposited <input name="entryBase" inputmode="decimal" placeholder="optional"></label>
+        <label>Quote deposited <input name="entryQuote" inputmode="decimal" placeholder="optional"></label>
+        <button type="submit">Run scenarios</button>
+      </form>
+      <div id="scenarios"></div>
+      <h2>Buy on-chain parametric cover</h2>
+      <p class="note">Pays <code>min(cap, cover % &times; max(0, hold value &minus; redemption value &minus; deductible))</code> in ADA, valued at the TESTNET FIXTURE external price when the policy settles. Your shares are locked in the cover contract until then. The premium is a model, not an actuarial rate.</p>
+      <form id="cover-form" class="form">
+        <label>Cap (ADA) <input name="cap" required inputmode="decimal" placeholder="2"></label>
+        <label>Term (days) <input name="days" required inputmode="numeric" placeholder="7"></label>
+        <label>Cover % <input name="pct" inputmode="decimal" placeholder="80"></label>
+        <label>Deductible (ADA) <input name="deductible" inputmode="decimal" placeholder="0"></label>
+        <button type="submit">Quote cover</button>
+      </form>
+      <div id="cover-quote" class="quote"></div>
+    </section>
+
+    <!-- Cover-pool solvency -->
+    <section id="tab-solvency" class="tab">
+      <div class="cards" id="solvency"></div>
+      <p class="note">Capital backing active policies cannot be withdrawn by underwriters. No underwriter or admin key can block a valid settlement.</p>
+    </section>
+  </main>
+
+  <footer class="muted">
+    Cardano test network (preprod or a local devnet) &middot; API: <a href="openapi.json">openapi.json</a> &middot; Unsigned transactions are built by the server and signed in your wallet; the server holds no keys.
+  </footer>
+  <script src="app.js"></script>
+</body>
+</html>

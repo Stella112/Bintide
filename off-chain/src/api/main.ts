@@ -1,4 +1,4 @@
-// `just api`: start the HTTP API against the chain in ../.env (a local devnet
+// `just frontend` / `just api`: start the frontend and the HTTP API against the chain in ../.env (a local devnet
 // when INDEXER_URL is set, else Demeter with DEMETER_API_KEY) and the pool
 // registry in pools.json (written at deployment). Needs no wallet secret.
 
@@ -27,7 +27,7 @@ async function main() {
   if (pools.length === 0) console.warn(`No pools registered: ${POOLS_FILE} is missing or empty.`);
   const port = Number(process.env.API_PORT ?? 8787);
   createApiServer(new BinTide({ provider, network, pools })).listen(port, () => {
-    console.log(`BinTide API on http://localhost:${port} (${pools.length} pool(s); OpenAPI at /openapi.json)`);
+    console.log(`BinTide frontend and API on http://localhost:${port} (${pools.length} pool(s); OpenAPI at /openapi.json)`);
   });
 }
 

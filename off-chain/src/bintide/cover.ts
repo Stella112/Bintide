@@ -17,6 +17,8 @@ import {
   guard,
   integer,
   mConStr,
+  pubKeyAddress,
+  serializeAddressObj,
   mConStr0,
   mConStr1,
   mint,
@@ -156,6 +158,15 @@ export function decodeFeed(u: UTxO): PriceFeed {
     timestamp: BigInt(j.fields[3]!.int!),
     signature: j.fields[4]!.bytes!,
   };
+}
+
+/**
+ * TESTNET FIXTURE: where signed prices are published, the enterprise address
+ * of the feed key itself. Only the feed key could spend there, so no wallet's
+ * coin selection ever consumes a published price.
+ */
+export function feedAddress(feedKeyHex: string, networkId: 0 | 1 = 0): string {
+  return serializeAddressObj(pubKeyAddress(core.blake2b.hash(feedKeyHex, 28)), networkId);
 }
 
 // ----------------------------------------------------------------- script
@@ -580,7 +591,7 @@ export class BinTideCover {
   };
 
   /** Buy cover from a quote: lock the shares in a new policy and pay the premium. */
-  buy = async (q: CoverQuote, payer?: Payer, policyLovelace = 2_000_000n): Promise<{ built: BuiltTx; name: string; datum: PolicyDatum }> => {
+  buy = async (q: CoverQuote, payer?: Payer, policyLovelace?: bigint): Promise<{ built: BuiltTx; name: string; datum: PolicyDatum }> => {
     if (!q.fillable) throw new Error(`cover quote cannot be filled: ${q.failure}`);
     const cp = await this.fetchPool();
     if (refOf(cp.utxo).txHash !== q.dependsOn[0]!.txHash || refOf(cp.utxo).outputIndex !== q.dependsOn[0]!.outputIndex) {
@@ -602,7 +613,11 @@ export class BinTideCover {
       ruleVersion: RULE_VERSION,
       state: { kind: "active" },
     };
-    const locked: Record<string, bigint> = { lovelace: policyLovelace, [this.script.hash + name]: 1n };
+    // Without a lovelace amount the output holds the minimum its datum and
+    // assets need (it grows with the number of covered bins); the validator
+    // checks only the non-ADA value.
+    const locked: Record<string, bigint> = { [this.script.hash + name]: 1n };
+    if (policyLovelace !== undefined) locked.lovelace = policyLovelace;
     for (const p of q.positions) locked[this.pool.poolId + shareName(p.index)] = p.shares;
     const built = await this.builder.build(
       [

@@ -27,6 +27,8 @@ import { PredictionMarket } from "../../demo-client/market.js";
 import { chainTime } from "../settings.js";
 import { BinTideCover, DEMO_COVER } from "./cover.js";
 import { generateFeedKey, signFeed } from "../fixture-feed.js";
+import { deployDemo } from "../deploy-demo.js";
+import { core } from "@meshsdk/core";
 
 // Devnet end-to-end test (INVARIANTS E-1): create a pool, add bins, deposit
 // (including one-sided limit orders), swap across three bins, and withdraw a
@@ -855,4 +857,124 @@ const DEMO_MAX_BINS = 20;
     expect(closed.totalShares).toBe(config.lockedShares);
     expect(b.y - closed.y).toBe(ry);
   }, 1_200_000);
+
+  // INVARIANTS E-10 (e2e_frontend_smoke): deploy the demo with the deployment
+  // script, start the server that `just frontend` starts, check the page and
+  // its TESTNET FIXTURE labels, then drive a swap, a position lookup and a
+  // cover purchase and settlement through the same HTTP calls the page makes,
+  // signing as a CIP-30 wallet does (a witness set, posted to /submit).
+  it("e2e_frontend_smoke: the frontend's swap, position and cover flows on the demo deployment", async () => {
+    const provider = new YaciProvider(indexerUrl, adminUrl);
+    const words = MeshWallet.brew() as string[];
+    const wallet = new MeshWallet({ networkId: 0, fetcher: provider, submitter: provider, key: { type: "mnemonic", words } });
+    await wallet.init();
+    const address = await wallet.getChangeAddress();
+    for (const ada of ["10", "10000", "10000"]) await topup(provider, address, ada);
+    await poll(() => provider.fetchAddressUTxOs(address), (u) => u.length >= 3);
+    const network = await resolveNetwork(
+      { network: "preprod", networkId: 0, provider: { kind: "yaci", url: indexerUrl, adminUrl }, mnemonic: words },
+      provider,
+    );
+    const submit = async (b: BuiltTx) => {
+      await b.sign();
+      await b.submit();
+      await waitForTx(provider, b.txHash, address);
+      return b.txHash;
+    };
+    const { pools, deployment } = await deployDemo({ provider, network, wallet, address, submit, feedKey: generateFeedKey(), graceMs: 3_600_000n }, "devnet");
+    expect(pools.map((p) => p.name)).toEqual(["ADA/tUSD", "tYES/tUSD"]);
+    expect(deployment.pools[0]!.cover!.feedTx).toMatch(/^[0-9a-f]{64}$/);
+
+    const server = createApiServer(new BinTide({ provider, network, pools })).listen(0);
+    await new Promise((r) => server.once("listening", r));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const get = async (path: string) => {
+      const r = await fetch(base + path);
+      const body = await r.json();
+      if (!r.ok) throw new Error(`${path}: ${body.error}`);
+      return body;
+    };
+    const post = async (path: string, body: unknown) => {
+      const r = await fetch(base + path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      const out = await r.json();
+      if (!r.ok) throw new Error(`${path}: ${out.error}`);
+      return out;
+    };
+    // As a CIP-30 wallet: the hex address, and signTx(tx, partial) returning a witness set.
+    const hexAddress = core.Address.fromBech32(address).toBytes();
+    const signAndSubmit = async (built: { tx: string }) => {
+      const witness = await wallet.signTx(built.tx, true, false);
+      const { txHash } = await post("/submit", { tx: built.tx, witness });
+      await waitForTx(provider, txHash, address);
+      return txHash as string;
+    };
+
+    try {
+      // The page and its labels.
+      const html = await (await fetch(base + "/")).text();
+      expect(html).toContain("TESTNET FIXTURE");
+      expect(html).toContain("on-chain parametric cover");
+      // Named as the build prompt requires: never sold as insurance, guaranteed or audited.
+      expect(html).toContain("it is not insurance");
+      expect(html).not.toMatch(/\b(is insurance|guaranteed|audited cover|safe)\b/i);
+      for (const tab of ["tab-pool", "tab-swap", "tab-deposit", "tab-position", "tab-solvency"]) expect(html).toContain(`id="${tab}"`);
+      const js = await (await fetch(base + "/app.js")).text();
+      for (const call of ["/build/swap", "/positions/", "/cover/quote", "/build/cover", "/build/settle", "/submit", "signTx("]) expect(js).toContain(call);
+      expect((await fetch(base + "/style.css")).status).toBe(200);
+
+      // Pools, labelled.
+      const found = await get("/pools");
+      expect(found).toHaveLength(2);
+      const ada = found.find((p: { name: string }) => p.name === "ADA/tUSD");
+      expect(Object.values(ada.fixtures)).toContain("TESTNET FIXTURE");
+      const price = await get(`/price/${ada.pairKey}`);
+      expect(price.observation).toBeDefined();
+      expect(price.external.label).toBe("TESTNET FIXTURE");
+      expect((await get(`/depth/${ada.pairKey}`)).bins.length).toBe(11);
+      expect((await get(`/cover/pool/${ada.pairKey}`)).capital).toBe("200000000");
+
+      // Swap: buy ADA with 5 tUSD, inside the active bin 0 (20 ADA at 0.4): its
+      // ADA falls by exactly the quoted output, and the tUSD paid in arrives.
+      const bin0 = async () => (await get(`/depth/${ada.pairKey}`)).bins.find((b: { index: number }) => b.index === 0);
+      const before0 = await bin0();
+      const swap = await post("/build/swap", { pair: ada.pairKey, side: "buy", amount: "5000000", address: hexAddress });
+      expect(swap.quote.fillable).toBe(true);
+      expect(swap.quote.binsUsed).toBe(1);
+      await signAndSubmit(swap);
+      const after0 = await bin0();
+      expect(BigInt(before0.base) - BigInt(after0.base)).toBe(BigInt(swap.quote.amountOut));
+      expect(BigInt(after0.quote) - BigInt(before0.quote)).toBe(5_000_000n);
+
+      // Position: the deployer's shares in all 11 bins, and its scenarios.
+      const positionsList = await get(`/positions/${hexAddress}`);
+      const pos = positionsList.find((p: { poolId: string }) => p.poolId === ada.poolId);
+      expect(pos.bins).toHaveLength(11);
+      const sim = await get(`/simulate?${new URLSearchParams({ positionId: `${ada.poolId}:${hexAddress}`, prices: "300000000000,400000000000,500000000000" })}`);
+      expect(sim).toHaveLength(3);
+
+      // Cover: quote, buy, see it on the position and the cover pool, settle.
+      const params = { positionId: `${ada.poolId}:${hexAddress}`, cap: "2000000", termMs: "604800000", coverBps: "8000", deductible: "0" };
+      const cq = await get(`/cover/quote?${new URLSearchParams(params)}`);
+      expect(cq.fillable).toBe(true);
+      const bought = await post("/build/cover", { ...params, address: hexAddress });
+      await signAndSubmit(bought);
+      const covered = (await get(`/positions/${hexAddress}`)).find((p: { poolId: string }) => p.poolId === ada.poolId);
+      expect(covered.cover).toHaveLength(1);
+      expect(covered.cover[0]).toMatchObject({ state: "active", cap: "2000000" });
+      expect((await get(`/cover/pool/${ada.pairKey}`)).reserved).toBe("2000000");
+
+      const before = BigInt((await get(`/cover/pool/${ada.pairKey}`)).capital);
+      const settled = await post("/build/settle", { poolId: ada.poolId, policy: covered.cover[0].policyName, address: hexAddress });
+      await signAndSubmit(settled);
+      const after = await get(`/cover/pool/${ada.pairKey}`);
+      expect(after.reserved).toBe("0");
+      expect(BigInt(after.capital)).toBe(before - BigInt(settled.payout));
+      const back = (await get(`/positions/${hexAddress}`)).find((p: { poolId: string }) => p.poolId === ada.poolId);
+      expect(back.cover).toEqual([]);
+      expect(back.bins).toHaveLength(11);
+      console.log(`[frontend] swap, position, cover bought and settled (payout ${settled.payout} lovelace)`);
+    } finally {
+      server.close();
+    }
+  }, 1_500_000);
 });

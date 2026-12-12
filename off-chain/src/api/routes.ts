@@ -4,6 +4,8 @@
 // the contracts. Amounts and prices travel as decimal strings (they exceed
 // JavaScript numbers); prices are scaled by 10^12, quote per base unit.
 
+import { core } from "@meshsdk/core";
+
 import { type BinTide, parsePair, splitPositionId, type Pair, type SwapRequest } from "../bintide/sdk.js";
 
 export type ParamSpec = {
@@ -43,6 +45,19 @@ export class BadRequest extends Error {
 function str(input: Record<string, string>, name: string): string {
   const v = input[name];
   if (v === undefined || v === "") throw new BadRequest(`missing "${name}"`);
+  return v;
+}
+
+/** A wallet address: bech32, or the hex bytes a CIP-30 wallet returns (converted to bech32). */
+function address(input: Record<string, string>, name: string): string {
+  const v = str(input, name);
+  if (/^[0-9a-fA-F]+$/.test(v)) {
+    try {
+      return core.Address.fromBytes(v as never).toBech32();
+    } catch {
+      throw new BadRequest(`"${name}" is not an address`);
+    }
+  }
   return v;
 }
 
@@ -118,13 +133,19 @@ const COVER_PARAMS: ParamSpec[] = [
   { name: "deductible", in: "query", required: false, type: "string", description: "Lovelace of shortfall not paid (default 0)." },
 ];
 
-async function coverQuote(sdk: BinTide, input: Record<string, string>) {
+function positionId(input: Record<string, string>): string {
   const id = str(input, "positionId");
+  let pool: string, owner: string;
   try {
-    splitPositionId(id);
+    [pool, owner] = splitPositionId(id);
   } catch (e) {
     throw new BadRequest((e as Error).message);
   }
+  return `${pool}:${address({ owner }, "owner")}`;
+}
+
+async function coverQuote(sdk: BinTide, input: Record<string, string>) {
+  const id = positionId(input);
   return sdk.quoteCover(id, big(input, "termMs")!, big(input, "cap")!, {
     coverBps: big(input, "coverBps", true),
     deductible: big(input, "deductible", true),
@@ -178,7 +199,7 @@ export const routes: Route[] = [
     handler: async (sdk, input) => {
       const quote = await sdk.quoteSwap(swapRequest(input));
       if (!quote.fillable) throw new BadRequest(quote.failure ?? "the swap cannot be filled", 422);
-      return { quote, ...unsigned(await sdk.buildSwap(quote, str(input, "address"))) };
+      return { quote, ...unsigned(await sdk.buildSwap(quote, address(input, "address"))) };
     },
   },
   {
@@ -198,7 +219,7 @@ export const routes: Route[] = [
       const q = await sdk.quoteDeposit(pair(input), int(input, "index")!, big(input, "base", true) ?? 0n, big(input, "quote", true) ?? 0n);
       if (!q.fillable) throw new BadRequest(q.failure ?? "the deposit cannot be made", 422);
       if (!q.binExists) throw new BadRequest(`bin ${q.index} does not exist yet: place a limit order to create it`, 422);
-      return { quote: q, ...unsigned(await sdk.buildDeposit(q, str(input, "address"))) };
+      return { quote: q, ...unsigned(await sdk.buildDeposit(q, address(input, "address"))) };
     },
   },
   {
@@ -218,7 +239,7 @@ export const routes: Route[] = [
     handler: async (sdk, input) => {
       const q = await sdk.quoteLimitOrder({ pair: pair(input), side: oneOf(input, "side", ["buy", "sell"] as const), price: big(input, "price")!, amount: big(input, "amount")! });
       if (!q.fillable) throw new BadRequest(q.failure ?? "the order cannot be placed", 422);
-      const { step, built } = await sdk.buildLimitOrder(q, str(input, "address"));
+      const { step, built } = await sdk.buildLimitOrder(q, address(input, "address"));
       return { quote: q, step, ...unsigned(built) };
     },
   },
@@ -245,7 +266,7 @@ export const routes: Route[] = [
     summary: "The positions an address holds",
     params: [{ name: "owner", in: "path", required: true, type: "string", description: "A wallet address (bech32)." }],
     returns: "One position per pool: bins and shares, redemption amounts and value, in-range flag, observation age, and warnings listed one by one.",
-    handler: (sdk, input) => sdk.getPositions(str(input, "owner")),
+    handler: (sdk, input) => sdk.getPositions(address(input, "owner")),
   },
   {
     method: "GET",
@@ -266,7 +287,81 @@ export const routes: Route[] = [
     handler: async (sdk, input) => {
       const q = await coverQuote(sdk, input);
       if (!q.fillable) throw new BadRequest(q.failure ?? "the cover cannot be bought", 422);
-      return { quote: q, ...unsigned(await sdk.buildCoveredPosition(q, splitPositionId(str(input, "positionId"))[1])) };
+      return { quote: q, ...unsigned(await sdk.buildCoveredPosition(q, splitPositionId(positionId(input))[1])) };
+    },
+  },
+  {
+    method: "POST",
+    path: "/build/settle",
+    summary: "Build an unsigned cover settlement at the latest TESTNET FIXTURE price",
+    params: [],
+    body: {
+      poolId: { description: "The pool id.", type: "string", required: true },
+      policy: { description: "The policy NFT's asset name (hex).", type: "string", required: true },
+      ...ADDRESS,
+    },
+    returns:
+      "The payout, hold and redemption values (lovelace) and the unsigned transaction. Before the term the owner's wallet must pay and sign; after it anyone may, and the payout still goes to the owner. Refused (422) while the divergence rule holds the payout.",
+    handler: async (sdk, input) => {
+      try {
+        const r = await sdk.buildSettle(str(input, "poolId"), str(input, "policy"), address(input, "address"));
+        return { payout: r.payout, hold: r.hold, redeem: r.redeem, ...unsigned(r.built) };
+      } catch (e) {
+        if (/held by the divergence rule|not found/.test((e as Error).message)) throw new BadRequest((e as Error).message, 422);
+        throw e;
+      }
+    },
+  },
+  {
+    method: "POST",
+    path: "/build/hold",
+    summary: "Build an unsigned hold: moves a policy to Held while the divergence rule blocks its payout",
+    params: [],
+    body: {
+      poolId: { description: "The pool id.", type: "string", required: true },
+      policy: { description: "The policy NFT's asset name (hex).", type: "string", required: true },
+      ...ADDRESS,
+    },
+    returns: "The unsigned transaction.",
+    handler: async (sdk, input) => unsigned(await sdk.buildHold(str(input, "poolId"), str(input, "policy"), address(input, "address"))),
+  },
+  {
+    method: "POST",
+    path: "/submit",
+    summary: "Submit a transaction with the witness set a browser wallet returned",
+    params: [],
+    body: {
+      tx: { description: "The unsigned transaction a build route returned (CBOR hex).", type: "string", required: true },
+      witness: { description: "The witness set from the wallet's CIP-30 signTx(tx, true) (CBOR hex).", type: "string", required: true },
+    },
+    returns: "The submitted transaction's hash. The server adds the witnesses; it never holds a key.",
+    handler: async (sdk, input) => {
+      try {
+        return { txHash: await sdk.submitSigned(str(input, "tx"), [str(input, "witness")]) };
+      } catch (e) {
+        throw new BadRequest(`submission refused: ${(e as Error)?.message ?? JSON.stringify(e)}`, 422);
+      }
+    },
+  },
+  {
+    method: "GET",
+    path: "/simulate",
+    summary: "A position's value at several prices (a model)",
+    params: [
+      { name: "positionId", in: "query", required: true, type: "string", description: "<pool id>:<owner address>." },
+      { name: "prices", in: "query", required: true, type: "string", description: "Comma-separated prices, quote per base scaled by 10^12." },
+      { name: "entryBase", in: "query", required: false, type: "string", description: "Base deposited, for the hold value." },
+      { name: "entryQuote", in: "query", required: false, type: "string", description: "Quote deposited, for the hold value." },
+    ],
+    returns: "For each price: base and quote the position would hold, its value in quote, and with an entry the hold value. Each bin converts at its own price; future fees and other providers are ignored.",
+    handler: async (sdk, input) => {
+      const prices = str(input, "prices").split(",").map((p) => {
+        if (!/^\d+$/.test(p.trim())) throw new BadRequest(`"prices" must be integers, got "${p}"`);
+        return BigInt(p.trim());
+      });
+      const eb = big(input, "entryBase", true);
+      const eq = big(input, "entryQuote", true);
+      return sdk.simulatePosition(positionId(input), prices, eb !== undefined || eq !== undefined ? { base: eb ?? 0n, quote: eq ?? 0n } : undefined);
     },
   },
   {
@@ -275,7 +370,14 @@ export const routes: Route[] = [
     summary: "The cover pool's solvency",
     params: [PAIR],
     returns: "Underwriter capital, reserved liabilities, available capacity, utilisation, the total cover cap and what can be withdrawn now.",
-    handler: (sdk, input) => sdk.getCoverPool(pair(input)),
+    handler: async (sdk, input) => {
+      try {
+        return await sdk.getCoverPool(pair(input));
+      } catch (e) {
+        if (/has no Range Cover/.test((e as Error).message)) throw new BadRequest((e as Error).message, 404);
+        throw e;
+      }
+    },
   },
 ];
 

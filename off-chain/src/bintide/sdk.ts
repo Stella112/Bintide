@@ -20,8 +20,8 @@ import { type ChainAccess, type SettingsRef } from "../contract.js";
 import { chainTime } from "../settings.js";
 import { bitIsSet, depositShares, ladderPrice, PRICE_SCALE, shareName, withdrawAmounts } from "./math.js";
 import { BinTideObservation, type Observation, type ObservationParams } from "./observation.js";
-import { BinTideCover, DEMO_COVER, type CoverParams, type CoverPoolView, type CoverQuote, type PolicyDatum } from "./cover.js";
-import { deserializeAddress } from "@meshsdk/core";
+import { BinTideCover, decodeFeed, DEMO_COVER, type CoverParams, type CoverPoolView, type CoverQuote, type PolicyDatum } from "./cover.js";
+import { addWitnesses, deserializeAddress, pubKeyAddress, serializeAddressObj } from "@meshsdk/core";
 import {
   amountOf,
   BinTidePool,
@@ -244,6 +244,12 @@ export type PriceView = {
   activeIndex: number;
   activePrice: bigint;
   observation?: Observation & { ageMs: number; stale: boolean; nearUpBps: number; nearDownBps: number; farUpBps: number; farDownBps: number };
+  /**
+   * TESTNET FIXTURE: the external price from the signed feed Range Cover
+   * settles at, as quote per base scaled by 10^12. A separate signal from the
+   * pool's own price, never merged with it.
+   */
+  external?: { price: bigint; timestamp: bigint; ageMs: number; label: "TESTNET FIXTURE"; divergenceBps: number };
 };
 
 export class StaleQuoteError extends Error {
@@ -420,6 +426,22 @@ export class BinTide {
         };
       } catch {
         // no observation on chain yet
+      }
+    }
+    if (e.cover && e.record.cover) {
+      try {
+        const { feed } = await e.cover.latestFeed(e.record.cover.feedAddress);
+        const price = (feed.basePrice * PRICE_SCALE) / feed.quotePrice;
+        const ref = view.observation?.lastPrice ?? view.activePrice;
+        view.external = {
+          price,
+          timestamp: feed.timestamp,
+          ageMs: (await chainTime(this.options.provider)) - Number(feed.timestamp),
+          label: "TESTNET FIXTURE",
+          divergenceBps: Number(((price > ref ? price - ref : ref - price) * 10_000n) / ref),
+        };
+      } catch {
+        // no feed published yet
       }
     }
     return view;
@@ -671,7 +693,10 @@ export class BinTide {
     const out: PositionView[] = [];
     for (const e of this.entries) {
       const prefix = e.pool.poolId + "02";
-      if (!utxos.some((u) => u.output.amount.some((a) => a.unit.startsWith(prefix)))) continue;
+      const holds = utxos.some((u) => u.output.amount.some((a) => a.unit.startsWith(prefix)));
+      // Shares locked in a cover policy are still the owner's position.
+      const covered = !holds && e.cover ? (await e.cover.policies(deserializeAddress(owner).pubKeyHash)).length > 0 : false;
+      if (!holds && !covered) continue;
       out.push(await this.position(e, owner, utxos));
     }
     return out;
@@ -814,7 +839,47 @@ export class BinTide {
   /** The cover pool's solvency: capital, liabilities, utilisation, what can be withdrawn. */
   async getCoverPool(target: Pair | string): Promise<CoverPoolView & { poolId: string; feedAddress: string }> {
     const { e } = await this.resolve(target);
-    return { poolId: e.pool.poolId, feedAddress: e.record.cover!.feedAddress, ...(await this.coverOf(e).poolView()) };
+    const cover = this.coverOf(e);
+    return { poolId: e.pool.poolId, feedAddress: e.record.cover!.feedAddress, ...(await cover.poolView()) };
+  }
+
+  /**
+   * Build a policy's settlement (UNSIGNED) at the latest TESTNET FIXTURE price:
+   * the payout and shares go to the owner. `payer` pays the fee; before the
+   * term it must be the owner's wallet, which signs.
+   */
+  async buildSettle(poolId: string, policyName: string, payer: string): Promise<{ built: BuiltTx; payout: bigint; hold: bigint; redeem: bigint }> {
+    const { e } = await this.resolve(poolId);
+    const cover = this.coverOf(e);
+    const policy = (await cover.policies()).find((p) => p.name === policyName);
+    if (!policy) throw new Error(`policy ${policyName} not found`);
+    const { utxo: feed } = await cover.latestFeed(e.record.cover!.feedAddress);
+    const pkh = policy.datum.owner;
+    const ownerAddress =
+      deserializeAddress(payer).pubKeyHash === pkh ? payer : serializeAddressObj(pubKeyAddress(pkh), payer.startsWith("addr_test") ? 0 : 1);
+    const q = await cover.quoteSettlement(policy.datum, decodeFeed(feed));
+    if (q.blocked) throw new Error(`settlement is held by the divergence rule: ${q.reason}; build a hold instead`);
+    const { built, quote } = await cover.settle({ policy: policy.utxo, feed, ownerAddress, payer });
+    return { built, payout: quote.payout, hold: quote.hold, redeem: quote.redeem };
+  }
+
+  /** Build a hold (UNSIGNED): moves a policy to Held while the divergence rule blocks its payout. */
+  async buildHold(poolId: string, policyName: string, payer: string): Promise<BuiltTx> {
+    const { e } = await this.resolve(poolId);
+    const cover = this.coverOf(e);
+    const policy = (await cover.policies()).find((p) => p.name === policyName);
+    if (!policy) throw new Error(`policy ${policyName} not found`);
+    const { utxo: feed } = await cover.latestFeed(e.record.cover!.feedAddress);
+    return cover.hold({ policy: policy.utxo, feed, payer });
+  }
+
+  /**
+   * Add a browser wallet's witness set (CIP-30 `signTx(tx, true)`) to an
+   * unsigned transaction and submit it. The SDK never sees a key.
+   */
+  async submitSigned(tx: string, witnessSets: string[]): Promise<string> {
+    const signed = await addWitnesses(tx, ...witnessSets);
+    return this.options.provider.submitTx(signed);
   }
 
   /** The pool's Range Cover object, for the settle and hold builds. */

@@ -16,7 +16,7 @@ describe("HTTP API", () => {
 
   it("serves every endpoint the build prompt names", () => {
     const names = routes.map((r) => `${r.method} ${r.path}`);
-    for (const n of ["GET /pools", "GET /quote", "POST /build/swap", "POST /build/deposit", "POST /build/limit", "GET /price/{pair}", "GET /depth/{pair}", "GET /cover/quote", "GET /positions/{owner}", "POST /build/cover"]) {
+    for (const n of ["GET /pools", "GET /quote", "POST /build/swap", "POST /build/deposit", "POST /build/limit", "GET /price/{pair}", "GET /depth/{pair}", "GET /cover/quote", "GET /positions/{owner}", "POST /build/cover", "POST /submit", "POST /build/settle", "GET /simulate"]) {
       expect(names).toContain(n);
     }
   });
@@ -43,6 +43,13 @@ describe("HTTP API", () => {
       expect((await c.json()).error).toMatch(/position id/);
       expect((await fetch(`${base}/nope`)).status).toBe(404);
       expect((await fetch(`${base}/openapi.json`)).status).toBe(200);
+      // The frontend's fixed files, and nothing else from disk.
+      const page = await fetch(`${base}/`);
+      expect(page.headers.get("content-type")).toMatch(/text\/html/);
+      expect(await page.text()).toContain("TESTNET FIXTURE");
+      expect((await fetch(`${base}/app.js`)).headers.get("content-type")).toMatch(/javascript/);
+      expect((await fetch(`${base}/../package.json`)).status).toBe(404);
+      expect((await fetch(`${base}/web/index.html`)).status).toBe(404);
     } finally {
       server.close();
     }
