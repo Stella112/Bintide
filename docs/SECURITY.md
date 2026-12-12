@@ -56,7 +56,7 @@ Invariant IDs refer to `docs/INVARIANTS.md`.
 
 2026-12-12, in the build container:
 
-- `aiken check`: 91 tests, 0 failed.
-- `vitest run src/bintide/`: 12 tests passed, including the 3 devnet tests.
+The phase 2 gate, on a fresh clone of commit `07a799e`:
 
-The full gate output (`just build`, `CARDANO_INIT_REQUIRE_DEVNET=1 just test`) is in the phase 2 report.
+- `just build`: exit 0.
+- `CARDANO_INIT_REQUIRE_DEVNET=1 just test`: exit 0. Aiken 84 checks, 0 errors; off-chain 21 of 21 tests, including the 3 devnet tests; the scaffold's devnet smoke test passed.

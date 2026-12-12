@@ -36,7 +36,7 @@ Status: `[x]` done with evidence, `[ ]` not yet. Evidence is a commit, a file, a
 ## Build and test
 
 - [x] `just build` passes on the untouched scaffold. Evidence: Phase 0 gate run on commit `e294fe1`, 2026-12-12, exit 0. Must stay green on every later commit.
-- [ ] `just test` passes, including devnet end-to-end tests, and includes tests written by the team for its own validators. (R §4) The scaffold passes with `CARDANO_INIT_REQUIRE_DEVNET=1` (10/10 off-chain tests including the devnet integration test, 7/7 on-chain checks); BinTide's own validator tests are not written yet.
+- [x] `just test` passes, including devnet end-to-end tests, and includes tests written by the team for its own validators. (R §4) Phase 2 gate on a fresh clone of `07a799e`, with `CARDANO_INIT_REQUIRE_DEVNET=1`: 84 Aiken checks, 21/21 off-chain tests including 3 BinTide devnet tests, exit 0. To be re-run at every later phase.
 
 ## Deployment and frontend
 

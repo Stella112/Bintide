@@ -104,6 +104,6 @@ Each design decision or ambiguity, with the options, the recommendation, and its
 
 ## D-17 Bins per swap in the demo pools (recorded, phase 2)
 
-- **Measured** (`docs/MEASUREMENTS.md`): the largest swap that fits is 23 bins. Execution memory is the binding limit, at about 0.7 million units per bin; 24 bins needs 16.6 to 17.2 million against the devnet's 16.5 million.
-- **Decision:** `max_bins_per_swap = 20` in the demo pools, about 15% under the devnet memory limit at 20 bins (13.5 to 13.8 million). The margin covers bins that hold both assets, larger values and wallets with more inputs. `e2e_measure_bin_cap` fails if the measured largest swap drops below 20.
+- **Measured** (`docs/MEASUREMENTS.md`): the largest swap that fits is 22 or 23 bins, depending on the run. Execution memory is the binding limit, at about 0.7 million units per bin, against the devnet's 16.5 million.
+- **Decision:** `max_bins_per_swap = 20` in the demo pools, about 15% under the devnet memory limit at 20 bins (13.5 to 14.1 million in three runs). The margin covers bins that hold both assets, larger values and wallets with more inputs. `e2e_measure_bin_cap` fails if the measured largest swap drops below 20.
 - **Consequence:** one swap moves the price at most 20 existing bins. With `step_bps = 50` that is about 10%. A larger trade is split across transactions; the SDK quote says so (`the swap needs more than 20 bins`).

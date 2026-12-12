@@ -27,13 +27,14 @@ A BuyBase swap that empties `k - 1` bins and buys 1 ADA from the `k`th. Every bi
 | 5 | 2,507 | 3,200,893 | 1,093,065,913 | 685,520 |
 | 10 | 3,715 | 6,425,335 | 2,223,248,634 | 1,006,209 |
 | 15 | 4,925 | 9,914,917 | 3,477,086,225 | 1,351,199 |
-| 20 | 6,063 to 6,135 | 13,521,865 to 13,824,333 | 4,809,313,582 to 4,913,375,258 | 1,705,446 to 1,733,569 |
-| 23 | 6,797 to 6,869 | 15,871,651 to 16,318,117 | 5,684,988,394 to 5,843,119,685 | 1,936,460 to 1,976,791 |
+| 20 | 6,063 to 6,135 | 13,521,865 to 14,108,329 | 4,809,313,582 to 5,014,624,596 | 1,705,446 to 1,754,176 |
+| 22 | 6,556 | 15,770,545 | 5,632,247,868 | 1,916,220 |
+| 23 | 6,797 to 6,869, or does not fit | 15,871,651 to 16,506,443 | 5,684,988,394 to 5,907,228,702 | 1,936,460 to 1,976,791 |
 | 24 | does not fit | 16,618,637 to 17,204,743 | 5,964,310,176 to 6,174,859,053 | |
 
-Ranges are two runs with fresh wallets; the 1 to 15 bin rows are from the first run. Memory is the binding limit: about 0.7 million units per bin, while size grows only about 242 bytes per bin.
+Ranges cover three runs, each with a fresh wallet; the 1 to 15 bin rows are from the first run and the 22 bin row from the third (the phase 2 gate on a fresh clone). Memory differs by up to about 4% between runs: the validators scan the transaction's inputs, and how many inputs the wallet contributes varies. Memory is the binding limit: about 0.7 million units per bin, while size grows only about 242 bytes per bin.
 
-**Result:** 23 bins is the largest swap that fits; 24 needs more memory than the devnet allows. The demo pools set `max_bins_per_swap = 20` (decision D-17), and the test fails if the measured largest swap ever drops below 20.
+**Result:** the largest swap that fits is 23 bins in two runs and 22 in the third (23 needed 16,506,443, just over the devnet's 16,500,000). The demo pools set `max_bins_per_swap = 20` (decision D-17), and the test fails if the measured largest swap ever drops below 20.
 
 ## Bin creation at the ends of the ladder
 
@@ -41,8 +42,8 @@ Ranges are two runs with fresh wallets; the 1 to 15 bin rows are from the first 
 
 | Bin | Size (bytes) | Memory | Steps |
 |---|---|---|---|
-| index 200 | 1,196 | 513,894 | 185,342,684 |
-| index -200 | 1,196 | 514,304 | 185,610,168 |
+| index 200 | 1,196 | 513,894 to 568,124 | 185,342,684 to 205,751,232 |
+| index -200 | 1,196 | 514,304 to 568,534 | 185,610,168 to 206,018,716 |
 
 ## One three-bin swap in the lifecycle test
 
