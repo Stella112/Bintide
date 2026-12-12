@@ -1,0 +1,64 @@
+# BinTide invariants
+
+Status: **proposed, awaiting review** (phase 1). This is the reviewer's checklist for every validator: each invariant names the validator that enforces it and the test that must prove it. Tests are written as attempts to break the contract. A planned test name is a commitment, not evidence; `docs/SECURITY.md` (phase 2 onward) tracks which tests exist and pass.
+
+Section references are to `docs/DESIGN.md`.
+
+## Pool and bins
+
+| ID | Invariant | Enforced by | Planned test(s) |
+|---|---|---|---|
+| P-1 | A pool NFT can be minted only once per pool, by spending `seed`. | `pool_policy` | `create_pool_requires_seed`, `create_pool_mints_exactly_one_nft` |
+| P-2 | A beacon can be minted only for an index in `[min_index, max_index]` whose bit in `bins` is clear, together with setting that bit. One bin per index, ever. | `pool_policy`, `pool_spend` (pool state) | `create_bin_twice_same_index_rejected`, `create_bin_out_of_range_rejected`, `create_bin_must_set_bit` |
+| P-3 | A bin is created with `price_num = ladder(index)`; no bin can exist at a price off the ladder. | `pool_policy` | `create_bin_wrong_price_rejected`, `ladder_matches_sdk_vectors` |
+| P-4 | A bin's continuing output keeps the same address, the same single beacon, no other token of `pool_id`, and the same `index` and `price_num`. | `pool_spend` (deposit, withdraw), `swap` | `bin_output_wrong_address_rejected`, `bin_output_extra_pool_token_rejected`, `bin_output_changed_price_rejected` |
+| P-5 | Reserves are read from the value, never the datum (the datum holds none). A UTxO at the pool address without the beacon is not a bin. | `pool_spend`, `swap` | `utxo_without_beacon_not_accepted_as_bin`, `fake_beacon_from_other_policy_rejected` |
+| P-6 | Pool configuration fields never change after creation; `bins` bits are only ever set, never cleared. | `pool_spend` (pool state), `swap` | `pool_state_config_change_rejected`, `pool_state_bit_clear_rejected` |
+| P-7 | Each continuing output records `prev_input = Some(own input reference)`. One output never settles two inputs, and two inputs never share one output. | `pool_spend`, `swap` | `double_satisfaction_two_bins_one_output_rejected`, `double_satisfaction_wrong_prev_input_rejected` |
+| P-8 | The pool-state UTxO can be spent only for a swap (validated by `swap`) or a bin creation. | `pool_spend` | `pool_state_spend_other_redeemer_rejected` |
+| P-9 | No UTxO of the pool has a stake credential, and none can acquire or change one. | `pool_policy` (creation), `pool_spend`, `swap` (address equality) | `stake_credential_cannot_be_redirected`, `create_pool_with_stake_credential_rejected` |
+
+## Swaps
+
+| ID | Invariant | Enforced by | Planned test(s) |
+|---|---|---|---|
+| S-1 | A `Swap` spend of a pool UTxO is valid only if the `swap` script ran (withdraw-0 credential present). | `pool_spend` via `authorization.is_authorized` | `swap_without_withdraw_zero_rejected` |
+| S-2 | Per bin, the pool receives at least the fixed-price amount after the fee: BuyBase `d_out * price_num <= (d_in - f) * PRICE_SCALE`; SellBase `d_out * PRICE_SCALE <= (d_in - f) * price_num`; `f = ceil(d_in * fee_bps / 10000)`. | `swap` | `swap_underpays_by_one_unit_rejected`, `swap_fee_rounding_one_unit`, `swap_largest_amounts`, `swap_fee_stays_in_bin` |
+| S-3 | A swap starts at `active_index`, spends every existing bin up to its last bin in its direction, and every bin but the last ends with none of the taken asset. No bin with liquidity at a better price is skipped. | `swap` | `swap_skipping_bin_with_liquidity_rejected`, `swap_not_starting_at_active_rejected`, `swap_over_missing_index_accepted` |
+| S-4 | A swap uses at most `max_bins_per_swap` bins. | `swap` | `swap_over_bin_cap_rejected` |
+| S-5 | After a swap, `active_index` equals the last bin spent, and nothing else in the pool state changes. | `swap` | `swap_wrong_new_active_rejected` |
+| S-6 | A bin's value changes only in base and quote during a swap; min-UTxO `bin_rent` is never paid out. | `swap` | `swap_takes_bin_rent_rejected`, `swap_changes_other_asset_rejected` |
+| S-7 | Zero amounts, one-unit amounts and the largest amounts neither pass wrongly nor divide by zero. | `swap`, `pool_spend` | `swap_zero_amount_rejected`, property test `swap_never_loses_value` |
+| S-8 | Swaps are refused while Settings `pause_protocol = True`. | `swap` | `swap_while_paused_rejected` |
+
+## Shares, deposits, withdrawals
+
+| ID | Invariant | Enforced by | Planned test(s) |
+|---|---|---|---|
+| H-1 | Share tokens of bin `i` are minted or burned only in a transaction that spends bin `i`, and `total_shares` changes by exactly the amount minted or burned (plus `locked_shares` on a bin's first deposit). | `pool_policy`, `pool_spend` | `mint_shares_without_bin_rejected`, `mint_more_shares_than_datum_change_rejected` |
+| H-2 | Deposit shares are `floor(total_shares * dV / V)`, at least 1; the first deposit gives `floor(dV / PRICE_SCALE) - locked_shares > 0` tokens and needs `dV >= min_first_deposit`. | `pool_spend` | `deposit_shares_rounded_down`, `deposit_zero_shares_rejected`, `first_deposit_below_minimum_rejected` |
+| H-3 | The locked first-deposit shares are never minted, so they can never be withdrawn; a tiny first deposit followed by a donation cannot inflate the share price. | `pool_spend` | `withdraw_all_tokens_leaves_locked_shares`, `first_deposit_inflation_attack_fails` |
+| H-4 | A withdrawal returns at most `floor(x * s / total_shares)` base and `floor(y * s / total_shares)` quote. | `pool_spend` | `withdraw_more_than_proportional_rejected`, `withdraw_rounding_one_share` |
+| H-5 | Side rule: above `active_index` only base may be deposited, below only quote, at the active bin either. | `pool_spend` (pool state as reference input) | `deposit_wrong_side_rejected`, `limit_order_deposit_above_active_accepted` |
+| H-6 | Withdrawals never read Settings, so a pause can never block one. | `pool_spend` | `withdraw_while_paused_accepted` |
+| H-7 | Deposits and bin creation are refused while paused. | `pool_spend`, `pool_policy` | `deposit_while_paused_rejected`, `create_bin_while_paused_rejected` |
+
+## Range Cover pure functions (tier 1 scope)
+
+| ID | Invariant | Enforced by | Planned test(s) |
+|---|---|---|---|
+| C-1 | `payout <= cap` and `payout <=` the formula result, rounded down. | `cover_math.payout` | `payout_no_loss`, `payout_loss_below_deductible`, `payout_loss_above_cap`, `payout_fees_exceed_loss`, `payout_rounding_one_unit` |
+| C-2 | `premium` is a pure integer function of range width, term, distance and utilisation, monotonic in each as stated in decision D-11. | `cover_math.premium` | `premium_monotonic_*`, `premium_rounding_up` |
+
+## End-to-end (devnet)
+
+| ID | Path | Planned test |
+|---|---|---|
+| E-1 | Create pool, create bins, deposit, multi-bin swap, withdraw with fees earned | `e2e_pool_lifecycle` |
+| E-2 | Two competing swaps against the same pool state: exactly one lands, and the SDK rebuilds and lands the other | `e2e_competing_swaps_rebuild` |
+| E-3 | Largest swap that fits the transaction and execution limits, used to set `max_bins_per_swap` | `e2e_measure_bin_cap` |
+| E-4 | Pause blocks swaps and deposits but not withdrawals | `e2e_pause_semantics` |
+
+## Out of tier 1 scope (see `PROPOSALS.md`)
+
+The prompt's checklist items for price observation, cover policies, the cover pool, price freshness and divergence have no invariant here, because those contracts are not built in tier 1. They are reported as **open** in the README, not as passing.

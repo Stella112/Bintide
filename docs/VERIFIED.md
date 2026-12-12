@@ -21,6 +21,33 @@ Every external fact the project relies on: the claim, where it was read, and the
 | The official PowerShell installer does not verify a checksum; the Windows binary was installed by hand after checking `cardano-init-x86_64-pc-windows-msvc.tar.gz` against the release's `sha256.sum` (`2726f09f…23c94`, OK) | release assets of v0.6.1; `cardano-init-installer.ps1` lines 271-349 | v0.6.1 |
 | Scaffold network defaults to `preview` (`CARDANO_NETWORK=preview` in `.env`); the rules require preprod | `cardano-init --dry-run` output; `.env` in commit `e294fe1` | v0.6.1 |
 
+## ContractsLibrary (read 2026-12-12)
+
+| Claim | Source | Version |
+|---|---|---|
+| Repository `input-output-hk/contracts-library`, licence Apache-2.0, `main` at `34747a1` | `gh api repos/input-output-hk/contracts-library` | main @ 34747a1 |
+| The order-book swap design is an exploration document ("Status: Exploring (pre-triage)"), with no library code. Its double-satisfaction guard: each continuing output records `prev_input = Some(input_ref)`, so one output cannot settle two orders | `docs/order-book-distributed-swaps/exploration.md` lines 3, 40-49 | main @ 34747a1 |
+| Settings: a single NFT-guarded UTxO whose datum is `SettingsDatum { current: Data, next: Option<Data>, next_apply: Option<Int> }`; changes are proposed, then applied after `apply_delay`; other protocols read it as a reference input | `docs/settings/spec.md` §1-2; `lib/contracts_library/settings/types.ak` | aiken lib v0.1.0 |
+| `get_settings_datum(tx, policy, name)` reads the Settings datum from a reference input | `lib/contracts_library/settings/utils.ak` line 13; used by the scaffold's `on-chain/lib/protocol_settings.ak` | aiken lib v0.1.0 |
+| `authorization.is_authorized(authorizer, extra_signatories, withdrawals)`: a `VerificationKey` credential needs a signature; a `Script` credential needs a withdrawal keyed by that script (withdraw-0) | `lib/contracts_library/authorization.ak` | aiken lib v0.1.0 |
+| `withdraw_zero.accept_registration(certificate)`: accepts `RegisterCredential` only, refusing deregistration and delegation | `lib/contracts_library/withdraw_zero.ak` | aiken lib v0.1.0 |
+| Library modules in v0.1.0: authorization, dao, event_triggered, settings, smart_wallet, upgradeability, vesting (linear), withdraw_zero | `find` over `on-chain/build/packages/input-output-hk-contracts-library-aiken/lib` | aiken lib v0.1.0 |
+
+## Cardano protocol limits (preprod, read 2026-12-12)
+
+| Claim | Source |
+|---|---|
+| `maxTxSize = 16384` bytes; `maxTxExecutionUnits = {memory 17,500,000, steps 10,000,000,000}`; `maxValueSize = 5000`; `maxCollateralInputs = 3`; `utxoCostPerByte = 4310`; protocol version 11.0; era Conway (epoch 331) | https://preprod.koios.rest/api/v1/cli_protocol_params and /tip |
+| Devnet protocol parameters (Yaci DevKit) | **UNVERIFIED**, to be read from the devnet in phase 2 |
+
+## Aiken stdlib v4.0.0 (installed)
+
+| Claim | Source |
+|---|---|
+| `aiken/math/rational` provides `new`, `from_int`, `mul`, `div`, `compare`, `floor`, `ceil`, `reduce`, `truncate` | `build/packages/aiken-lang-stdlib/lib/aiken/math/rational.ak` lines 34-481 |
+| `aiken/math` provides `pow`, `sqrt`, `log` | `build/packages/aiken-lang-stdlib/lib/aiken/math.ak` lines 95, 171, 223 |
+| Bitwise operations for the bins bitmap, and the bytearray integer encoding for beacon names | **UNVERIFIED**, to be read from the installed stdlib in phase 2 before use |
+
 ## Toolchain
 
 Primary build environment: a Docker container (`ubuntu:24.04`, `--init`, 3 GB memory, 1.5 CPUs, no published ports) on a Linux x86-64 server. A Windows laptop with WSL was tried first; see "Platform facts".

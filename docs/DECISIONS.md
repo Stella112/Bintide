@@ -1,0 +1,103 @@
+# Decisions
+
+Each design decision or ambiguity, with the options, the recommendation, and its status. **Open** means it needs the team's answer before code that depends on it is written.
+
+## D-1 Tier 1 scope cut (approved)
+
+- **Context:** the final submission is due 13 Dec 18:00 UTC (`REQUIREMENTS.md`). The prompt's eight phases do not fit in the time left.
+- **Decision:** tier 1 is the bin pool with shares and limit orders, real ContractsLibrary use, the SDK (discover pools, quote, build swap / deposit / withdraw / limit order, look up a position), `just frontend` against preprod, a preprod deployment, and Range Cover as two tested pure functions. Everything else from the prompt's tier 1 moves to `PROPOSALS.md`.
+- **Status:** approved by the team on 2026-12-12 in the build session.
+
+## D-2 What a bin holds (open; the prompt's named open point)
+
+- **Options:**
+  - (a) Each bin holds one asset only. This cannot work: a fixed-price bin the price passes through must hold both assets while the price sits inside it.
+  - (b) Bins above the active bin hold only base, bins below hold only quote, and the active bin may hold both.
+  - (c) Any bin may hold both assets at any time.
+- **Recommendation: (b).** It matches how the price moves: buying base drains bins upward, leaving quote behind them. It makes "no bin with liquidity at a better price is skipped" checkable with only the bins a swap spends, and it makes a one-sided deposit away from the active bin a limit order with no separate order contract. The side rule is enforced at deposit time (INVARIANTS H-5). (c) would let a deposit sell base below the market, which is a gift to arbitrageurs, and would weaken S-3.
+
+## D-3 A pool-state UTxO, and serialised swaps (open)
+
+- **Options:**
+  - (a) One pool-state UTxO holds the configuration, the active bin index and the bins bitmap. Every swap spends it, so swaps on a pool are serialised: at most one per block.
+  - (b) No global state. A swap proves it skipped nothing by reading neighbouring bins as reference inputs. Throughput is higher, but each check is harder and the "current price" is not defined anywhere on-chain.
+- **Recommendation: (a) for tier 1.** It is simpler to review and test, and it gives the stale-state test a clear target. Deposits and withdrawals do not spend the pool state, so they are not serialised. (b) goes to `PROPOSALS.md` as a throughput upgrade.
+
+## D-4 Where the ladder price is checked (open)
+
+- **Options:**
+  - (a) Compute `ladder(index)` in every validation.
+  - (b) Check each bin's price against a neighbouring bin.
+  - (c) Compute `ladder(index)` once, when the bin is created and its beacon minted; afterwards require the price to stay unchanged.
+- **Recommendation: (c).** Swaps and deposits then pay nothing for the ladder; only bin creation, which is rare, does. The prompt asks for this choice to be justified with measured execution units: phase 2 measures `ladder` at the extremes of the index range and records the numbers. If creation at the extremes does not fit, the range is narrowed.
+
+## D-5 Double-satisfaction guard (recommendation, verified source)
+
+- **Decision:** every continuing output carries `prev_input = Some(input_ref)`, the guard described in the contracts-library order-book exploration (`docs/order-book-distributed-swaps/exploration.md`, lines 40-49). Each bin output also carries exactly one beacon. Outputs are matched to inputs by an index in the redeemer.
+- **Note:** that library document is marked "Exploring (pre-triage)" and has no library code; we use the idea, not code.
+
+## D-6 Stake credential (recommendation)
+
+- **Decision:** pool UTxOs have no stake credential. Creation requires it, and every continuing output must have exactly the input's address. Nobody, including the pool creator, can add or redirect one. Tier 1 uses no staking (ADA staking from bins is a tier 2 proposal).
+
+## D-7 What the Settings pause does (open)
+
+- **Options:**
+  - (a) Pause blocks swaps, deposits and bin creation, but never withdrawals.
+  - (b) Pause blocks everything.
+- **Recommendation: (a).** A pause that blocks withdrawals would let whoever holds the Settings key freeze providers' funds. Under (a), the worst a pause can do is stop new activity; every provider can always leave.
+- **Also needed:** who holds the Settings `propose_auth` and `apply_auth` credentials on preprod. Recommendation: one team key for both, with a 10-minute `apply_delay`, stated in the README. The key is created and held by the team; the assistant never sees it.
+
+## D-8 Swap validation through a withdraw-0 script (recommendation)
+
+- **Decision:** a single `swap` script runs once per swap as a withdraw-0 and checks every bin. Each bin's spend only checks that it ran, using the library's `authorization.is_authorized`. Its `publish` handler is the library's `withdraw_zero.accept_registration`. This keeps a multi-bin swap to one full check instead of one per bin.
+- **Cost to note:** the swap script's stake credential must be registered once on preprod, which pays the stake deposit; the deposit is never refunded, by the library's design.
+
+## D-9 Exact-input and exact-output swaps (recommendation)
+
+- **Decision:** both are quote modes in the SDK. On-chain the pool checks only that it is paid fairly (INVARIANTS S-2). The taker is protected because they sign the exact transaction, and a changed bin invalidates it.
+
+## D-10 First-deposit lock (recommendation)
+
+- **Decision:** a bin's first deposit counts `locked_shares` into `total_shares` without minting them, so they can never be withdrawn. It also needs `dV >= min_first_deposit`, and every deposit must mint at least one share.
+- **Proposed demo values:** `locked_shares = 1000`; `min_first_deposit` is the value of 10 tUSD. Phase 3 tests the inflation attack against these values.
+
+## D-11 Premium model formula (open)
+
+- **Proposal:**
+
+  ```
+  premium = ceil(cap * rate_bps / 10000)
+  rate_bps = R0 + Kt * term_days + Ku * utilisation_bps / 100 + Kw * 100 / width_bins + Kd * 100 / (1 + distance_bins)
+  ```
+
+  The rate rises with term and utilisation, and falls as the range widens and as it sits further from the current price. `R0`, `Kt`, `Ku`, `Kw` and `Kd` are named constants, and the function is called a **model**, not an actuarial rate.
+- **Needs:** the team's agreement on the direction of each term, and on demo values for the constants.
+
+## D-12 Fixed-point scale and demo pool parameters (recommendation)
+
+- **Decision:** `PRICE_SCALE = 10^12`.
+- **Proposed demo parameters for ADA / tUSD:**
+  - `step_bps = 50`, so each bin is 0.5% above the previous one;
+  - `fee_bps = 30`;
+  - index range `[-200, 200]`, about 0.37x to 2.7x of the base price;
+  - `bin_rent = 2 ADA`;
+  - `max_bins_per_swap` comes from the phase 2 measurement.
+
+  All are fixed at creation and printed in the README.
+
+## D-13 Network and keys (approved)
+
+- **Decision:** preprod only (`.env`, commit `d164613`). The preprod provider key is a Demeter key (the scaffold's `DEMETER_API_KEY`), supplied by whoever runs the project and never committed. The team claims the Demeter plan the hackathon offers.
+
+## D-14 Off-chain stack (recommendation)
+
+- **Decision:** MeshJS (`@meshsdk/core` 2.0.1) for transaction building, as the scaffold uses. Yaci Store serves the devnet and Demeter's Blockfrost-compatible API serves preprod, as the scaffold already wires. The frontend framework is chosen in phase 7 from tools verified then, preferring whatever needs the fewest new dependencies.
+
+## D-15 One bin per ladder index (recommendation)
+
+- **Decision:** the pool-state UTxO keeps a bitmap of existing bins. Creating a bin spends the pool state and sets its bit, so a second bin at the same index is impossible. The bitmap also lets a swap step over indices that have no bin. The bitwise operations are verified against the installed Aiken stdlib in phase 2 before use.
+
+## D-16 Build environment (recorded)
+
+- **Decision:** builds and the devnet run in a resource-capped Docker container on a Linux server. Yaci DevKit has no Windows build, and the team's Windows laptop could not start the devnet within the scaffold's 150-second readiness limit (`VERIFIED.md`).
