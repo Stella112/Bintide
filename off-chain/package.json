@@ -1,7 +1,7 @@
 {
   "name": "bintide-off-chain",
   "version": "0.0.0",
-  "description": "Off-chain GiftCard + contracts-library Settings bindings for bintide — importable as a library",
+  "description": "Off-chain SDK for the BinTide bin pool, gated by contracts-library Settings: importable as a library",
   "type": "module",
   "main": "./dist/index.js",
   "module": "./dist/index.js",

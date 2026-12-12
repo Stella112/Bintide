@@ -7,8 +7,6 @@ import {
   builtinByteString,
   certificate,
   deserializeDatum,
-  IFetcher,
-  ISubmitter,
   mConStr0,
   mConStr1,
   mConStr2,
@@ -29,7 +27,7 @@ import {
 } from "@meshsdk/core";
 
 import { bundledBlueprint } from "../blueprint.generated.js";
-import { findSettingsUtxo, findValidator, LANGUAGE_VERSION, type SettingsRef } from "../contract.js";
+import { findSettingsUtxo, findValidator, LANGUAGE_VERSION, type ChainAccess, type SettingsRef } from "../contract.js";
 import {
   beaconName,
   bitIsSet,
@@ -298,7 +296,7 @@ function feeOf(dIn: bigint, feeBps: bigint) {
 
 // ------------------------------------------------------------------ client
 
-export type BinTideProvider = IFetcher & ISubmitter;
+export type BinTideProvider = ChainAccess;
 
 export type BinTideInput = {
   provider: BinTideProvider;

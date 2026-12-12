@@ -50,14 +50,12 @@ just test-off-chain
 
 ## contracts-library (beta)
 
-The gift card is gated by a **Settings** instance from IOG's [contracts-library](https://github.com/input-output-hk/contracts-library): while its `pause_protocol` flag is `true`, no gift card can be redeemed. The Settings validator ships precompiled in `@contracts-library/meshjs`, so it isn't in `blueprint/plutus.json`. Drive it from the off-chain component, launching Settings before creating any gift card:
+BinTide pools are gated by a **Settings** instance from IOG's [contracts-library](https://github.com/input-output-hk/contracts-library): while its `pause_protocol` flag is `true`, swaps, deposits and new bins are refused, and withdrawals still work (`docs/DECISIONS.md` D-7). The Settings validator ships precompiled in `@contracts-library/meshjs`, so it isn't in `blueprint/plutus.json`. Drive it from the off-chain component:
 
 ```bash
 just -f off-chain/Justfile settings-init          # launch Settings (unpaused); saves settings.json
-just -f off-chain/Justfile create <name> <lovelace>
-just -f off-chain/Justfile pause                  # redeeming now fails
+just -f off-chain/Justfile pause                  # swaps and deposits now fail; withdrawals work
 just -f off-chain/Justfile unpause
-just -f off-chain/Justfile redeem <create-tx-hash>
 ```
 
 The library is pre-release and not audited: its behavior and script hashes may change between v0.x versions.
