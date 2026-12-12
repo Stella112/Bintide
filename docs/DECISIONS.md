@@ -113,21 +113,21 @@ Each design decision or ambiguity, with the options, the recommendation, and its
 - **Context:** D-1 moved the price observation UTxO to `PROPOSALS.md` to fit the deadline.
 - **Decision:** the team brought it back into tier 1 on 2026-12-12 ("build phase 4"). Its design is `DESIGN.md` §11 and it must pass the phase 4 gate. The cost is less time for the SDK, the frontend and the preprod deployment before 13 Dec 18:00 UTC.
 
-## D-19 What the observation records, and when (proposed)
+## D-19 What the observation records, and when (approved)
 
 - **Options:** (a) swaps update the observation, so the average is exact but every swap also contends for the observation UTxO and pays for its checks; (b) anyone updates it on their own schedule, so the average uses sampled prices.
 - **Recommendation: (b).** Swaps are already serialised on the pool state (D-3); adding a second shared UTxO and its checks to every swap costs bins per swap (memory binds at about 0.7 million per bin, D-17). The limit is stated in DESIGN §11.3 and shown in the UI.
 - **Price source:** the ladder price of the pool's `active_index`, computed from the pool state's config. It needs no bin reference and cannot be faked by a bin datum.
 - **Time:** the validity interval's lower bound, since a transaction cannot be included before it.
 
-## D-20 Depth by bin count (proposed)
+## D-20 Depth by bin count (approved)
 
 - **Decision:** depth is measured over `k_near = 2` and `k_far = 10` bins either side of the active bin. With 50 bps steps those are +1.0025% / -0.99% and +5.11% / -4.87%. Counting bins avoids a price comparison per bin on-chain, and the exact percentages are shown, never rounded to 1% and 5%.
 
-## D-21 Validity window (proposed)
+## D-21 Validity window (approved)
 
 - **Decision:** `max_window_ms = 300000` (5 minutes): narrow enough that `now` is the lower bound to within 5 minutes, wide enough for a wallet to sign. Both bounds must be finite.
 
-## D-22 No admin and no pause on the observation (proposed)
+## D-22 No admin and no pause on the observation (approved)
 
 - **Decision:** the observation can only be updated by the rule in DESIGN §11.2. Nobody can change its parameters or remove it, and Settings does not gate it, because it only reads the pool and moves no funds.

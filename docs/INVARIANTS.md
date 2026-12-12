@@ -43,16 +43,16 @@ Section references are to `docs/DESIGN.md`.
 | H-6 | Withdrawals never read Settings, so a pause can never block one. | `pool_spend` | `withdraw_while_paused_accepted` |
 | H-7 | Deposits and bin creation are refused while paused. | `pool_spend`, `pool_policy` | `deposit_while_paused_rejected`, `create_bin_while_paused_rejected` |
 
-## Price observation (phase 4, DESIGN §11; proposed)
+## Price observation (phase 4, DESIGN §11; approved 2026-12-12)
 
 | ID | Invariant | Enforced by | Planned test(s) |
 |---|---|---|---|
 | O-1 | `cumulative' = cumulative + last_price * (now - last_update)` and `last_update' = now`, where `now` is the validity interval's lower bound | `observation` | `update_wrong_cumulative_rejected`, `update_accepted` |
-| O-2 | The validity interval has two finite bounds at most `max_window_ms` apart, and `now > last_update` | `observation` | `update_wide_interval_rejected`, `update_unbounded_interval_rejected`, `update_time_backwards_rejected` |
+| O-2 | The validity interval has two finite bounds at most `max_window_ms` apart, and `now > last_update` | `observation` | `update_wide_interval_rejected`, `update_widest_interval_accepted`, `update_unbounded_interval_rejected`, `update_time_backwards_rejected` |
 | O-3 | `last_price'` is the ladder price of the pool's current `active_index`, read from the pool state found by the pool NFT | `observation` | `update_wrong_price_rejected`, `update_without_pool_state_rejected` |
-| O-4 | Every existing bin within `k_far` of the active index is referenced, found by this pool's beacon; the four depths are the sums of their reserves | `observation` | `update_missing_bin_rejected`, `update_bins_from_other_pool_rejected`, `update_wrong_depth_rejected` |
-| O-5 | The observation continues at the same address with the same value; the datum's `pool_id` never changes | `observation` | `update_moves_value_rejected`, `update_changes_pool_rejected` |
-| O-6 | The NFT is minted once, by spending `seed`, into one output at the validator's own address with no stake credential and `cumulative = 0` | `observation` (mint) | `create_observation_accepted`, `create_observation_without_seed_rejected`, `create_observation_nonzero_cumulative_rejected` |
+| O-4 | Every existing bin within `k_far` of the active index is referenced, found by this pool's beacon; the four depths are the sums of their reserves | `observation` | `update_missing_bin_rejected`, `update_bins_from_other_pool_rejected`, `update_ignores_bins_beyond_k_far`, `update_wrong_depth_rejected` |
+| O-5 | The observation continues at the same address with the same value; the datum's `pool_id` never changes | `observation` | `update_moves_value_rejected`, `update_redirected_rejected`, `update_changes_pool_rejected`, `update_fake_observation_rejected` |
+| O-6 | The NFT is minted once, by spending `seed`, into one output at the validator's own address with no stake credential and `cumulative = 0` | `observation` (mint) | `create_observation_accepted`, `create_observation_without_seed_rejected`, `create_observation_nonzero_cumulative_rejected`, `create_observation_two_nfts_rejected`, `create_observation_with_stake_credential_rejected`, `create_observation_elsewhere_rejected` |
 
 ## Range Cover pure functions (tier 1 scope)
 

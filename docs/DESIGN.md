@@ -169,7 +169,7 @@ Every swap spends the pool-state UTxO, so **swaps on one pool are serialised**: 
 
 ## 11. Price observation (phase 4, decisions D-18 to D-22)
 
-**Status: proposed, awaiting the team's approval.** A pool-health signal for this pool only. It is not a universal oracle, and no contract in this repository may use it as the sole price for a payout.
+**Status: approved by the team on 2026-12-12.** A pool-health signal for this pool only. It is not a universal oracle, and no contract in this repository may use it as the sole price for a payout.
 
 ### 11.1 The observation UTxO (one per pool)
 
@@ -198,7 +198,7 @@ At the address of a new validator, `observation`, holding its NFT `#"4f"` ("O") 
 
 ### 11.3 What the time-weighted price means, and its limits
 
-The cumulative value integrates the **sampled** price: between two updates it assumes the price recorded at the first one. Swaps do not update the observation (they would all contend for it; decision D-19), so the average is only as fine as the updates are frequent. Anyone can update it for the transaction fee; the fee is measured in phase 4. The UI shows the time of the last update and flags it as stale after a set age.
+The cumulative value integrates the **sampled** price: between two updates it assumes the price recorded at the first one. Swaps do not update the observation (they would all contend for it; decision D-19), so the average is only as fine as the updates are frequent. Anyone can update it for the transaction fee: about 0.48 to 1.03 ADA as measured (§11.5). The UI shows the time of the last update and flags it as stale after a set age.
 
 Manipulation: moving `active_index` costs a real swap at the bins' fixed prices plus the fee, and the change is weighted by how long it lasts until the next update, which anyone can make right after.
 
@@ -213,5 +213,5 @@ Manipulation: moving `active_index` costs a real swap at the bins' fixed prices 
 | Create observation | the seed | the observation NFT | pool state, bins within `k_far` | the observation UTxO |
 | Update | the observation UTxO | | pool state, bins within `k_far` | the observation UTxO with the new datum |
 
-At most `2 * k_far + 1 = 21` bins are referenced. The cost is measured on the devnet in phase 4 and recorded in `MEASUREMENTS.md`.
+At most `2 * k_far + 1 = 21` bins are referenced. Measured on the devnet (`MEASUREMENTS.md`): an update referencing all 21 costs 8,324,102 memory, 2,496,684,312 steps, 4,733 bytes and a fee of 1,028,609 lovelace; one referencing 4 bins costs 477,482 lovelace.
 

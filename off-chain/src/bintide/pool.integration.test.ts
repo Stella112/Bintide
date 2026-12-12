@@ -19,6 +19,7 @@ import { resolveNetwork, waitForTx, waitUntil } from "../node.js";
 import { launchSettings, ProtocolSettings } from "../settings.js";
 import { ladderPrice, minInFor, shareName } from "./math.js";
 import { ADA, amountOf, BinTidePool, quoteSwap, type PoolConfig } from "./pool.js";
+import { BinTideObservation, DEMO_OBSERVATION, twap } from "./observation.js";
 
 // Devnet end-to-end test (INVARIANTS E-1): create a pool, add bins, deposit
 // (including one-sided limit orders), swap across three bins, and withdraw a
@@ -397,4 +398,98 @@ const DEMO_MAX_BINS = 20;
     expect(await sharesOf(address, 1)).toBe(0n);
     expect(await sharesOf(addressB, 1)).toBe(0n);
   }, 900_000);
+
+  // INVARIANTS E-6 (e2e_observation_updates): create the observation, swap to
+  // move the price, update it twice; each cumulative value is computed here
+  // from the recorded times and the ladder prices, not by the SDK.
+  it("e2e_observation_updates: creates the price observation and updates it after a swap", async () => {
+    const { provider, network, wallet, address, submit, pool, tusdPolicy, tusdName } = await setup();
+    const config: PoolConfig = {
+      base: ADA,
+      quote: { policy: tusdPolicy, name: tusdName },
+      basePriceNum: 400_000_000_000n,
+      stepBps: 50n,
+      feeBps: 30n,
+      minIndex: -200,
+      maxIndex: 200,
+      minFirstDeposit: 1_000_000n * 1_000_000_000_000n,
+      lockedShares: 1_000n,
+      maxBinsPerSwap: DEMO_MAX_BINS,
+      binRent: 2_000_000n,
+    };
+    await submit(await pool.createPool(config, 0));
+    for (const i of [-1, 0, 1, 2]) await submit(await pool.addBin(i));
+    for (const i of [0, 1, 2]) await submit(await pool.deposit(i, 10_000_000n, 0n));
+    await submit(await pool.deposit(-1, 0n, 4_000_000n));
+
+    const seedUtxo = (await provider.fetchAddressUTxOs(address)).find((u) => amountOf(u, "lovelace") > 1_000_000_000n)!;
+    const obs = new BinTideObservation({ provider, network, wallet }, pool, {
+      seed: { txHash: seedUtxo.input.txHash, outputIndex: seedUtxo.input.outputIndex },
+      ...DEMO_OBSERVATION,
+    });
+    const log = (what: string, b: BuiltTx) =>
+      console.log(`[measure] ${what}: size=${b.tx.length / 2} bytes, mem=${b.exUnits.mem}, steps=${b.exUnits.steps}, fee=${b.fee}`);
+
+    // Create, at price index 0: 30 ADA within 2 bins above, 4 tUSD 1 bin below.
+    const created = await obs.create();
+    log("observation create (4 bins referenced)", created.built);
+    await submit(created.built);
+    const o0 = (await obs.fetch()).datum;
+    expect(o0).toEqual(created.datum);
+    const p0 = ladderPrice(config.basePriceNum, config.stepBps, 0);
+    expect(o0).toMatchObject({
+      poolId: pool.poolId,
+      lastPrice: p0,
+      cumulative: 0n,
+      askNear: 30_000_000n,
+      askFar: 30_000_000n,
+      bidNear: 4_000_000n,
+      bidFar: 4_000_000n,
+    });
+
+    // Swap 10 tUSD for ADA: the price moves to bin 2 (as in e2e_pool_lifecycle).
+    const { pool: state, quote } = await pool.quote(true, 10_000_000n);
+    expect(quote.newActive).toBe(2);
+    await submit(await pool.buildSwap(state, quote));
+
+    // First update, at the new price.
+    const u1 = await obs.update();
+    log("observation update (4 bins referenced)", u1.built);
+    await submit(u1.built);
+    const o1 = (await obs.fetch()).datum;
+    expect(o1).toEqual(u1.datum);
+    const p2 = ladderPrice(config.basePriceNum, config.stepBps, 2);
+    expect(o1.lastUpdate > o0.lastUpdate).toBe(true);
+    expect(o1.lastPrice).toBe(p2);
+    expect(o1.cumulative).toBe(p0 * (o1.lastUpdate - o0.lastUpdate));
+    // Bin 2 is active: its remaining ADA above; bins 0..2 hold the tUSD paid in,
+    // within 2 bins below; bin -1's 4 tUSD is 3 below, so only in the far depth.
+    const leg2 = quote.legs[2]!;
+    expect(o1.askNear).toBe(10_000_000n - leg2.dOut);
+    expect(o1.askFar).toBe(10_000_000n - leg2.dOut);
+    expect(o1.bidNear).toBe(4_012_037n + 4_032_097n + leg2.dIn);
+    expect(o1.bidFar).toBe(4_012_037n + 4_032_097n + leg2.dIn + 4_000_000n);
+
+    // Fill the depth range: bins 3..12 above and -8..-2 below, so the next
+    // update references all 21 bins within k_far = 10 of the active bin 2:
+    // the most an update can reference (DESIGN §11.5).
+    for (const i of [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, -2, -3, -4, -5, -6, -7, -8]) await submit(await pool.addBin(i));
+    await submit(await pool.addBin(13)); // beyond k_far: never referenced
+    await submit(await pool.deposit(13, 5_000_000n, 0n));
+
+    // Second update, at the same price.
+    const u2 = await obs.update();
+    log("observation update (21 bins referenced)", u2.built);
+    await submit(u2.built);
+    const o2 = (await obs.fetch()).datum;
+    expect(o2).toEqual(u2.datum);
+    expect(o2.lastPrice).toBe(p2);
+    expect(o2.cumulative).toBe(p0 * (o1.lastUpdate - o0.lastUpdate) + p2 * (o2.lastUpdate - o1.lastUpdate));
+    expect(o2.askFar).toBe(o1.askFar);
+    expect(o2.bidFar).toBe(o1.bidFar);
+
+    // The time-weighted price from the first observation to the last.
+    const expected = (p0 * (o1.lastUpdate - o0.lastUpdate) + p2 * (o2.lastUpdate - o1.lastUpdate)) / (o2.lastUpdate - o0.lastUpdate);
+    expect(twap(o0, o2)).toBe(expected);
+  }, 1_500_000);
 });

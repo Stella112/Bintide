@@ -44,11 +44,24 @@ Invariant IDs refer to `docs/INVARIANTS.md`.
 | Swaps, deposits and new bins are refused while paused | S-8, H-7 | `swap_while_paused_rejected`, `deposit_while_paused_rejected`, `create_bin_while_paused_rejected`; devnet `e2e_pause_semantics` | Passing |
 | A pause never blocks a withdrawal | H-6 | `withdraw_while_paused_accepted`; devnet `e2e_pause_semantics` | Passing |
 
-## Price observation, cover, stale state
+## Price observation (phase 4)
+
+All tests are in `on-chain/validators/observation.ak`; the devnet path is `e2e_observation_updates`.
+
+| Risk | Invariant | Test(s) | Status |
+|---|---|---|---|
+| An update with a wrong cumulative value is accepted | O-1 | `update_wrong_cumulative_rejected` | Passing |
+| An update with a wide or open-ended validity interval is accepted, or time moves backwards | O-2 | `update_wide_interval_rejected` (1 ms over the window), `update_unbounded_interval_rejected`, `update_time_backwards_rejected` | Passing |
+| An update records a price other than the pool's, or runs without the pool state | O-3 | `update_wrong_price_rejected`, `update_without_pool_state_rejected` | Passing |
+| An update leaves out a bin, uses another pool's bins, or records wrong depth | O-4 | `update_missing_bin_rejected`, `update_bins_from_other_pool_rejected`, `update_wrong_depth_rejected` | Passing |
+| An update takes the observation's ADA, moves it, or retargets it at another pool; a UTxO without the NFT poses as the observation | O-5 | `update_moves_value_rejected`, `update_redirected_rejected`, `update_changes_pool_rejected`, `update_fake_observation_rejected` | Passing |
+| A second observation is minted, or one is created without the seed, elsewhere, with a stake credential or a non-zero start | O-6 | `create_observation_*` (6 tests) | Passing |
+| The time-weighted price is only as fine as the updates are frequent (DESIGN §11.3, D-19) | | | **Known limit**, stated in the design and shown in the UI |
+
+## Cover, stale state
 
 | Risk | Status |
 |---|---|
-| Price observation: wrong cumulative value, wide validity interval, bins from another pool | **Open:** phase 4, not built |
 | Cover: locked shares, double backing, payout cap, stale or wrong-pair price, divergence hold, double claim, underwriter withdrawals, premium below formula, no veto | **Open:** phase 6, not built |
 | Two competing swaps on one bin: exactly one lands, the SDK rebuilds the other (`e2e_competing_swaps_rebuild`) | **Open:** phase 5. Every swap spends the pool state, so two swaps can never both land; the SDK rebuild path is not written yet. |
 | Dust bins cannot stop a swap from being built within the limits, or the SDK says why | **Partly open.** Anyone can add an empty bin (paying its 2 ADA rent, kept by the bin for good), and a swap must step through every existing bin, so empty bins use up the 20-bin cap. A swap is never blocked: a long move takes several transactions, and the SDK quote reports `the swap needs more than 20 bins`. There is no test of this report yet. |

@@ -99,6 +99,8 @@ Primary build environment: a Docker container (`ubuntu:24.04`, `--init`, 3 GB me
 | `TxBuilder.build(parts, { payer, canSelect })`; parts `spend.plutus`, `spend.pubKey`, `mint.plutus`, `mint.native`, `output`, `referenceInput`, `withdrawal.plutus`, `certificate.stakeRegistration` | `@meshsdk/transaction` `index.d.ts`: `SpendPlutusParams`, `MintPlutusParams`, `OutputParams`, `WithdrawalPlutusParams` (`amount: bigint`), `StakeRegistrationParams` |
 | A Plutus script can be given as `{ reference: utxo }` (a reference script); `output({ scriptRef })` creates one | same file: `PlutusScriptInput`, `ScriptReferenceInput`, `OutputParams.scriptRef` |
 | A redeemer's data can be a function of the final transaction; `tx.output(label)` gives the index of the output with that label | same file: `RedeemerInput`, `RedeemerContext` |
+| `validity({ from, until })` takes POSIX ms; `from` becomes the first slot starting at or after it, `until` the slot containing it, so the interval a script sees lies within `[from, until]` | `@meshsdk/transaction` `index.d.ts`, the comment on `declare const validity` (line 5921) |
+| `integer(n)` builds a JSON-format integer script parameter, used with `applyParamsToScript(..., "JSON")` | `@meshsdk/common` `index.d.ts` line 824 |
 | `certificate.stakeRegistration` is the Conway certificate with a deposit (certificate 7), witnessed by `{ plutus, redeemer }`; the deprecated `legacyStakeRegistration` (certificate 0) is not used | same file: `CertificateBuilders` |
 | `deserializeDatum` decodes integers as `bigint`, so values above 2^53 keep their precision | checked in the container with a 10^19 field, 2026-12-12 |
 | `BuiltTx` exposes `tx` (CBOR hex), `txHash`, `fee` and `exUnits {mem, steps}`; a build whose scripts exceed the transaction's execution limits throws | `BuiltTxData` in the same file; the throw was observed in `e2e_measure_bin_cap` |
@@ -108,3 +110,9 @@ Primary build environment: a Docker container (`ubuntu:24.04`, `--init`, 3 GB me
 - Pyth on Cardano: interface, the pyth-lazer-cardano library, and behaviour on devnet or preprod. Neither hackathon page mentions Pyth.
 - ContractsLibrary module names beyond Settings, its licence, and its order-book swap design.
 - Reference projects (Sundae v4, Charli3 dendrite banded pools, Aegis, MuesliSwap concentrated pools): structure and deployment status.
+
+## Aiken stdlib v4.0.0: validity intervals
+
+| Claim | Source |
+|---|---|
+| `Transaction.validity_range` is a `ValidityRange = Interval`, with `lower_bound` and `upper_bound` of type `IntervalBound { bound_type, is_inclusive }`, and `IntervalBoundType` is `NegativeInfinity`, `Finite(Int)` or `PositiveInfinity` | `build/packages/aiken-lang-stdlib/lib/cardano/transaction.ak` lines 65, 81; `lib/aiken/interval.ak` lines 103 to 120 |

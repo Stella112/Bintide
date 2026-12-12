@@ -29,11 +29,13 @@ The demo pair's quote token, tUSD, is a **TESTNET FIXTURE** minted by this repos
 | `pool_policy` (mint) | `seed` | mints the pool NFT once, a beacon per new bin, and share tokens alongside a deposit or withdrawal of their bin |
 | `pool_spend` (spend) | `pool_id`, `swap_hash`, Settings policy and name | guards the pool state and every bin: `AddBin`, `Deposit`, `Withdraw`, and `Swap` (which only checks that the `swap` script ran) |
 | `swap` (withdraw-0, publish) | `pool_id`, Settings policy and name | runs once per swap and checks every bin the swap spends; its publish handler accepts only its own registration |
+| `observation` (mint, spend) | `pool_id`, `seed`, `k_near`, `k_far`, `max_window_ms` | the pool's price observation (DESIGN §11): mints its NFT once, and accepts an update only when the new datum equals the time-weighted cumulative price, the active bin's price and the depth of every bin within `k_far`, read from reference inputs inside a validity window of at most `max_window_ms` |
 
 ## Datums
 
 - Pool state: `PoolState { config, active_index, bins, prev_input }`, where `bins` is a bitmap of the ladder indices that have a bin.
 - Bin: `Bin { index, price_num, total_shares, prev_input }`. Reserves are read from the value, never the datum.
+- Observation: `Observation { pool_id, last_update, last_price, cumulative, ask_near, ask_far, bid_near, bid_far }`.
 
 ## Transactions
 
@@ -45,6 +47,8 @@ The demo pair's quote token, tUSD, is a **TESTNET FIXTURE** minted by this repos
 | Deposit | one bin (pool state and Settings as reference inputs) | its shares | the bin with more reserves |
 | Withdraw | one bin (pool state as a reference input) | burns its shares | the bin with at most the proportional reserves taken out |
 | Swap | the pool state and the bins crossed, with a 0-ADA withdrawal from `swap` | | each bin at the same price with new reserves; the pool state with the new active index |
+| Create observation | its seed (pool state and bins within `k_far` as reference inputs) | the observation NFT | the observation, `cumulative = 0` |
+| Update observation (anyone) | the observation (pool state and bins within `k_far` as reference inputs) | | the observation with the new reading |
 
 ## Invariants
 
