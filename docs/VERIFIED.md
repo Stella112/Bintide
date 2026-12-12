@@ -84,6 +84,14 @@ Primary build environment: a Docker container (`ubuntu:24.04`, `--init`, 3 GB me
 | The scaffold's off-chain integration test (GiftCard + Settings on a Yaci devnet) took 374 s in the server container | gate run on 2026-12-12 |
 | With `sleep infinity` as PID 1, devnet processes stay as zombies after teardown; the container runs with `--init` to reap them | `ps` inside the container after the gate run |
 
+## aiken-lang/fuzz v3.0.0 (added 2026-12-12, test-only)
+
+| Claim | Source |
+|---|---|
+| Release v3.0.0 (2026-09-26) is the latest; licence Apache-2.0; built for compiler v1.1.24 and stdlib v4, the versions this project pins. Added so S-7 can be tested as a property; no validator imports it | https://github.com/aiken-lang/fuzz releases and `aiken.toml` at tag v3.0.0, read with `gh api` |
+| `fuzz.bool`, `int_between` (both bounds inclusive), `and_then`, `map`, `label_when` | `build/packages/aiken-lang-fuzz/lib/aiken/fuzz.ak` lines 17, 205, 623, 875, 1311 |
+| `aiken check --max-success <n>` sets the number of cases per property test (default 100) | `aiken check --help`, Aiken v1.1.24 |
+
 ## MeshJS 2.0.1 (installed, `off-chain/node_modules/@meshsdk/*/dist/index.d.ts`)
 
 | Claim | Source |

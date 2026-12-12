@@ -21,6 +21,7 @@ use bintide/types.{
 }
 use contracts_library/withdraw_zero
 use protocol_settings
+use aiken/fuzz
 use bintide/fixtures.{
   bin_input, bin_output, bins_with, pool_input, pool_output, ref, refs,
   swap_ran, user_input,
@@ -512,5 +513,127 @@ test swap_accepts_registration_only() {
   and {
     swap.publish(fixtures.pool_id, test_settings_policy, test_settings_token_name, Void, RegisterCredential { credential: Script(fixtures.swap_hash), deposit: Never }, fixtures.tx([], [], [], assets.zero)),
     !swap.publish(fixtures.pool_id, test_settings_policy, test_settings_token_name, Void, UnregisterCredential { credential: Script(fixtures.swap_hash), refund: Never }, fixtures.tx([], [], [], assets.zero)),
+  }
+}
+
+// ------------------------------------------------------- property tests (S-7)
+// Random single-bin trades against `check_bin`, the rule every bin of a swap
+// must pass. Bins anywhere on the demo ladder, both directions, reserves up
+// to 10^15 units, and payments around the bin's price.
+
+type SwapCase {
+  buy: Bool,
+  index: Int,
+  reserve: Int,
+  d_out: Int,
+  d_in: Int,
+}
+
+fn bin_value_at(price_num: Int, x: Int, y: Int) -> Int {
+  x * price_num + y * ladder.price_scale
+}
+
+fn net_needed(buy: Bool, d_out: Int, price_num: Int) -> Int {
+  // ceil(d_out * price / scale) for BuyBase, ceil(d_out * scale / price) for SellBase
+  if buy {
+    ( d_out * price_num + ladder.price_scale - 1 ) / ladder.price_scale
+  } else {
+    ( d_out * ladder.price_scale + price_num - 1 ) / price_num
+  }
+}
+
+fn swap_case() -> Fuzzer<SwapCase> {
+  let buy <- fuzz.and_then(fuzz.bool())
+  let index <- fuzz.and_then(fuzz.int_between(-200, 200))
+  let reserve <- fuzz.and_then(fuzz.int_between(1, 1_000_000_000_000_000))
+  let d_out <- fuzz.and_then(fuzz.int_between(0, reserve))
+  let fair = net_needed(buy, d_out, fixtures.price(index))
+  let spread = fair / 100 + 5
+  let low =
+    if fair - spread < 0 {
+      0
+    } else {
+      fair - spread
+    }
+  let d_in <- fuzz.map(fuzz.int_between(low, fair + spread))
+  SwapCase { buy, index, reserve, d_out, d_in }
+}
+
+/// Runs `check_bin` on the case's trade; returns whether it was accepted and
+/// the bin's value at its price before and after.
+fn run_case(c: SwapCase, d_in: Int) -> (Bool, Int, Int) {
+  let p = fixtures.price(c.index)
+  let (x0, y0, x1, y1) =
+    if c.buy {
+      (c.reserve, 0, c.reserve - c.d_out, d_in)
+    } else {
+      (0, c.reserve, d_in, c.reserve - c.d_out)
+    }
+  let input = bin_input(1, c.index, 100, x0, y0)
+  let output = bin_output(c.index, 100, x1, y1, Some(ref(1)))
+  let direction =
+    if c.buy {
+      BuyBase
+    } else {
+      SellBase
+    }
+  (
+    check_bin(fixtures.config(), direction, c.index, input, output, fixtures.pool_id),
+    bin_value_at(p, x0, y0),
+    bin_value_at(p, x1, y1),
+  )
+}
+
+fn pays_enough(d: Int, net: Int, fee_bps: Int) -> Bool {
+  d - ( d * fee_bps + 9_999 ) / 10_000 >= net
+}
+
+fn step_up(d: Int, net: Int, fee_bps: Int) -> Int {
+  if pays_enough(d, net, fee_bps) {
+    d
+  } else {
+    step_up(d + 1, net, fee_bps)
+  }
+}
+
+fn step_down(d: Int, net: Int, fee_bps: Int) -> Int {
+  if d > 0 && pays_enough(d - 1, net, fee_bps) {
+    step_down(d - 1, net, fee_bps)
+  } else {
+    d
+  }
+}
+
+/// The least payment `check_bin` should accept, from the fee rule
+/// `fee = ceil(d_in * fee_bps / 10000)`, found independently of `check_bin`.
+fn min_payment(c: SwapCase) -> Int {
+  let fee_bps = fixtures.config().fee_bps
+  let net = net_needed(c.buy, c.d_out, fixtures.price(c.index))
+  step_down(step_up(net * 10_000 / ( 10_000 - fee_bps ), net, fee_bps), net, fee_bps)
+}
+
+test swap_never_loses_value(c via swap_case()) {
+  let (accepted, before, after) = run_case(c, c.d_in)
+  fuzz.label_when(accepted, @"accepted", @"rejected")
+  if accepted {
+    after >= before
+  } else {
+    True
+  }
+}
+
+test swap_minimum_payment_is_exact(c via swap_case()) {
+  let m = min_payment(c)
+  let (accepted, before, after) = run_case(c, m)
+  let (short_accepted, _, _) =
+    if m > 0 {
+      run_case(c, m - 1)
+    } else {
+      (False, 0, 0)
+    }
+  and {
+    accepted,
+    after >= before,
+    !short_accepted,
   }
 }

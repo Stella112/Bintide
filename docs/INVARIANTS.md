@@ -28,7 +28,7 @@ Section references are to `docs/DESIGN.md`.
 | S-4 | A swap uses at most `max_bins_per_swap` bins. | `swap` | `swap_over_bin_cap_rejected` |
 | S-5 | After a swap, `active_index` equals the last bin spent, and nothing else in the pool state changes. | `swap` | `swap_wrong_new_active_rejected` |
 | S-6 | A bin's value changes only in base and quote during a swap; min-UTxO `bin_rent` is never paid out. | `swap` | `swap_takes_bin_rent_rejected`, `swap_changes_other_asset_rejected` |
-| S-7 | Zero amounts, one-unit amounts and the largest amounts neither pass wrongly nor divide by zero. | `swap`, `pool_spend` | `swap_zero_amount_rejected`, property test `swap_never_loses_value` |
+| S-7 | Zero amounts, one-unit amounts and the largest amounts neither pass wrongly nor divide by zero. | `swap`, `pool_spend` | `swap_zero_amount_rejected`, property tests `swap_never_loses_value`, `swap_minimum_payment_is_exact` |
 | S-8 | Swaps are refused while Settings `pause_protocol = True`. | `swap` | `swap_while_paused_rejected` |
 
 ## Shares, deposits, withdrawals
