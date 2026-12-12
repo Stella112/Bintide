@@ -248,3 +248,66 @@ A position is one pool's share tokens at one address, id `<pool id>:<owner>`. Th
 
 `off-chain/demo-client/market.ts`, a prediction market: a pool of a YES token (TESTNET FIXTURE) against tUSD (TESTNET FIXTURE), where each bin's price is a probability level. It discovers its market, reads the odds, quotes and builds trades, quotes a limit order backing YES, and looks up a market maker's position, importing only `bintide-off-chain`.
 
+## 13. Range Cover: on-chain parametric cover (phase 6, decisions D-28 to D-33)
+
+**Status: proposed, awaiting the team's approval.** On-chain parametric cover pays from a formula the contract computes. It is not insurance, it is not audited, and nothing here is called safe.
+
+### 13.1 Price source (D-28)
+
+One interface, `PriceSource`: the price of the pool's base and quote assets in **lovelace per unit, scaled by 10^12**, with a timestamp (POSIX ms), for one pair.
+
+Pyth on Cardano is still UNVERIFIED (`VERIFIED.md`), and a local devnet has no Pyth state, so tier 1 ships a **TESTNET FIXTURE signed feed**: a UTxO with an inline datum `{ pair_id, base_price, quote_price, timestamp, signature }`, where `signature` is an Ed25519 signature by the feed key (a cover-pool parameter) over the bytes `pair_id ++ be16(base_price) ++ be16(quote_price) ++ be8(timestamp)`. The cover contracts read it as a reference input through one function, `price_source.read`; replacing it with Pyth changes that function only. The feed is labelled TESTNET FIXTURE in code, README and UI.
+
+Checks, in the cover contracts (not in the feed):
+
+- **Signature:** verified with the feed key.
+- **Pair:** `pair_id` must equal the pool's id, so a price for another pair is rejected.
+- **Freshness:** `timestamp >= lower bound of the validity interval - max_price_age_ms`, and the interval must be bounded and at most `max_window_ms` wide. A fresh signature on an old price is rejected.
+
+### 13.2 The cover pool (one per BinTide pool)
+
+A UTxO at the `cover_pool` validator holding the pool NFT `#"43"` ("C") and all underwriter capital, in ADA. Datum: `{ total_shares, reserved, term_cover }`, where `reserved` is the sum of the caps of active policies. Parameters: `pool_id`, the feed key, `max_price_age_ms`, `max_window_ms`, `max_total_cover` (cap on `reserved`), the observation script hash, the premium constants, `divergence_bps`, `depth_floor`, `grace_ms`.
+
+| Action | Rule |
+|---|---|
+| Deposit (anyone) | Adds ADA; mints underwriter shares `#"55"` ("U") `= floor(amount * total_shares / capital)` (first deposit: `amount`, with 1,000 locked as in the bins). |
+| Withdraw (share holder) | Burns shares for `floor(shares * capital / total_shares)`; refused if `capital after < reserved` (capital backing active policies cannot leave). |
+| Underwrite (with a policy purchase) | Adds the premium, `reserved += cap`; refused if `reserved > max_total_cover` or `reserved > capital`. |
+| Settle (with a policy settlement) | Pays the payout to the policy's owner, `reserved -= cap`. The cover pool cannot refuse it: no underwriter or admin key is checked, and Settings' pause does not apply. |
+
+### 13.3 The policy (one UTxO per policy)
+
+At the `cover_policy` validator, holding the policy NFT and the covered share tokens, which are locked there for the policy's life. Datum:
+
+| Field | Meaning |
+|---|---|
+| `owner` | payment key hash that receives the shares and the payout |
+| `positions` | the covered bins: `[(index, shares)]` |
+| `entry_base`, `entry_quote` | the amounts the position started from (hold value) |
+| `cap`, `cover_bps`, `deductible` | in lovelace and basis points |
+| `term_end` | POSIX ms |
+| `premium`, `rule_version` | paid premium; the pricing rule's version (1) |
+| `state` | `Active` or `Held { since }` |
+
+**Buy.** The owner locks the shares in a new policy UTxO, mints one policy NFT (name: the hash of the spent cover-pool UTxO's reference, so it is unique), and pays `premium >= premium(...)` (§7, D-11) into the cover pool through Underwrite. The premium's inputs come from the chain: width and distance from the positions and the pool's active index, utilisation from the cover pool, term from the validity interval.
+
+**Settle (close).** The owner at any time, or anyone after `term_end` (D-30). The transaction references the pool state, every covered bin, the price feed and the observation. It computes:
+
+- `redeem_base`, `redeem_quote`: what the locked shares redeem now, from the bins' values (`withdrawAmounts`);
+- `hold_value = entry_base * P_base + entry_quote * P_quote` and `redeem_value` the same for the redemption, in lovelace;
+- `payout = min(cap, cover_bps * max(0, hold_value - redeem_value - deductible) / 10000)` (§7).
+
+Then, unless the divergence rule holds it: the payout goes to `owner`, the shares return to `owner`, the policy NFT is burnt (a policy cannot be settled twice), and the cover pool runs Settle.
+
+**Divergence (Held).** If the external price `P_base / P_quote` and the observation's `last_price` differ by more than `divergence_bps`, or the observation's depth `ask_far + bid_far` (in base value) is below `depth_floor`, Settle instead moves the policy to `Held { since: now }`, with no payout and the shares still locked. A held policy settles normally once the condition clears, or after `grace_ms` with the current external price whatever the condition. No person can veto either.
+
+### 13.4 Transactions
+
+| Transaction | Spends | Mints | Reference inputs |
+|---|---|---|---|
+| Deposit / withdraw capital | cover pool | underwriter shares (+ / -) | |
+| Buy cover | cover pool, the owner's share tokens | policy NFT | pool state, price feed |
+| Settle | policy, cover pool | burns the policy NFT | pool state, covered bins, price feed, observation |
+| Hold | policy | | pool state, covered bins, price feed, observation |
+| Publish price (TESTNET FIXTURE) | the previous feed UTxO, if any | | |
+

@@ -54,6 +54,21 @@ Section references are to `docs/DESIGN.md`.
 | O-5 | The observation continues at the same address with the same value; the datum's `pool_id` never changes | `observation` | `update_moves_value_rejected`, `update_redirected_rejected`, `update_changes_pool_rejected`, `update_fake_observation_rejected` |
 | O-6 | The NFT is minted once, by spending `seed`, into one output at the validator's own address with no stake credential and `cumulative = 0` | `observation` (mint) | `create_observation_accepted`, `create_observation_without_seed_rejected`, `create_observation_nonzero_cumulative_rejected`, `create_observation_two_nfts_rejected`, `create_observation_with_stake_credential_rejected`, `create_observation_elsewhere_rejected` |
 
+## Range Cover contracts (phase 6, DESIGN §13; proposed)
+
+| ID | Invariant | Enforced by | Planned test(s) |
+|---|---|---|---|
+| V-1 | A price is used only with a valid feed signature, for this pool's pair, no older than `max_price_age_ms` before the validity interval's start, in a bounded interval at most `max_window_ms` wide | `price_source.read` | `price_stale_rejected` (valid signature, old price), `price_bad_signature_rejected`, `price_wrong_pair_rejected`, `price_unbounded_interval_rejected` |
+| V-2 | Covered shares stay locked in the policy UTxO until it settles; only Settle releases them, to the owner | `cover_policy` | `locked_shares_cannot_be_withdrawn`, `settle_returns_shares_to_owner` |
+| V-3 | Shares back at most one policy: they are physically locked in one UTxO, and the NFT is minted once per cover-pool spend | `cover_policy` mint | `same_shares_two_policies_rejected`, `two_policy_nfts_rejected` |
+| V-4 | `payout == min(cap, cover_bps * max(0, hold - redeem - deductible) / 10000)`, with values computed on chain from bins and the price | `cover_policy` | `payout_above_formula_rejected`, `payout_above_cap_rejected`, `payout_exact_accepted` |
+| V-5 | Divergence beyond `divergence_bps`, or depth below `depth_floor`, moves the policy to Held with no payout; it settles when the condition clears or after `grace_ms` | `cover_policy` | `divergence_holds`, `low_depth_holds`, `held_settles_after_grace`, `held_settles_when_clear`, `held_payout_before_grace_rejected` |
+| V-6 | Settlement burns the policy NFT, so a policy settles once; after `term_end` anyone may settle it, with the payout still going to the owner | `cover_policy` | `settle_twice_rejected`, `settle_after_term_by_anyone_pays_owner`, `settle_before_term_by_stranger_rejected` |
+| V-7 | Underwriters cannot withdraw capital that backs active policies: `capital after >= reserved` | `cover_pool` | `withdraw_reserved_capital_rejected`, `withdraw_free_capital_accepted` |
+| V-8 | A purchase pays at least the premium formula's result, and keeps `reserved <= capital` and `reserved <= max_total_cover` | `cover_pool`, `cover_policy` | `premium_below_formula_rejected`, `cover_over_capacity_rejected` |
+| V-9 | No underwriter or admin key, and no pause, can block a valid settlement | `cover_pool` | `settle_needs_no_underwriter_signature`, `settle_while_paused_accepted` |
+| V-10 | Underwriter shares are minted and burnt only with the matching change in capital, rounded in the pool's favour | `cover_pool` | `underwriter_deposit_shares_rounded_down`, `underwriter_mint_without_deposit_rejected` |
+
 ## Range Cover pure functions (tier 1 scope)
 
 | ID | Invariant | Enforced by | Planned test(s) |
@@ -73,7 +88,8 @@ Section references are to `docs/DESIGN.md`.
 | E-6 | Create an observation, swap to move the price, update it twice; each cumulative value equals the formula computed independently in the test | `e2e_observation_updates` |
 | E-7 | Two swaps quoted on one state: the second transaction built from it is rejected by the ledger; the SDK refuses to build from the stale quote, then rebuilds it against the new state and it lands with the quoted output | `e2e_competing_swaps_rebuild` |
 | E-8 | The demo client, importing only the SDK's public entry, discovers its market, reads the odds, quotes, builds and submits a trade, and looks up a position | `e2e_demo_client` |
+| E-9 | Underwrite, buy cover on a position, move the price with a swap, settle; the payout equals the formula computed independently in the test | `e2e_cover_payout` |
 
 ## Out of tier 1 scope (see `PROPOSALS.md`)
 
-The prompt's checklist items for cover policies, the cover pool, price freshness and divergence have no invariant here, because those contracts are not built in tier 1. They are reported as **open** in the README, not as passing.
+The prompt's checklist items for the cover pool, price freshness and divergence have no invariant here, because those contracts are not built in tier 1. They are reported as **open** in the README, not as passing.

@@ -154,3 +154,29 @@ Each design decision or ambiguity, with the options, the recommendation, and its
 ## D-27 What slippage means for a bin swap (decided in phase 5)
 
 - **Decision:** a swap transaction is exact: it spends the UTxOs it was quoted on, so if any changed it cannot land, and it can never fill worse than its quote. Slippage applies only when the SDK rebuilds against moved state: the rebuilt quote must still give at least `minReceived` (exact-in) or cost at most `maxPaid` (exact-out). A quote's `validUntil` becomes the transaction's upper validity bound.
+
+## D-28 Price source for cover: a TESTNET FIXTURE signed feed (proposed)
+
+- **Context:** Pyth on Cardano is UNVERIFIED in this session, and a local devnet has no Pyth state to test against.
+- **Decision:** one `PriceSource` interface (DESIGN §13.1), implemented in tier 1 by a key-signed feed labelled TESTNET FIXTURE. The cover contracts call one function to read it, so Pyth can replace it without changing their logic. Shipping with the fixture needs the team's approval (build prompt §6).
+
+## D-29 Full Range Cover in scope (approved)
+
+- **Decision:** the team chose the full phase 6 scope on 2026-12-12: cover pool, policy lifecycle, price source, freshness and divergence checks. This reverses the Range Cover part of D-1.
+
+## D-30 Who may settle, and when loss is measured (proposed)
+
+- **Decision:** the owner may settle at any time (closing the position); after `term_end` anyone may settle, and the payout and shares still go to the owner, so an expired policy cannot be left open to wait for a better price. Loss is measured at settlement, with the price then. A settlement long after `term_end` therefore uses a later price than the term end; the UI states this, and the SDK settles expired policies when it sees them.
+
+## D-31 Premium constants for the demo (proposed)
+
+- **Decision:** with D-11's formula, `R0 = 100`, `Kt = 5` per day, `Ku = 1` (per 100 bps of utilisation), `Kw = 200`, `Kd = 100` (all in bps of the cap). A 10-bin range at the price for 7 days at 50% utilisation costs `100 + 35 + 50 + 20 + 100 = 305` bps of the cap. A model, not an actuarial rate.
+
+## D-32 Payout asset and units (proposed)
+
+- **Decision:** ADA, as the build prompt sets for tier 1. Hold and redemption values are in lovelace, from the feed's lovelace prices. The ADA-price exposure: with base ADA, a provider's loss in ADA terms differs from their loss in dollar terms; DESIGN §10 already states the pool's exposure and the UI shows stress scenarios (`simulatePosition`).
+
+## D-33 Divergence and depth thresholds for the demo (proposed)
+
+- **Decision:** `divergence_bps = 500` (5%), `depth_floor` = 10 ADA of value within `k_far` bins, `grace_ms` = 24 hours (1 hour in devnet tests). The external price and the pool's observation are compared as two separate signals; neither is treated as the sole price.
+
