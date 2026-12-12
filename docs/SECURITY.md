@@ -1,0 +1,62 @@
+# BinTide security tests
+
+Every risk from the build prompt's checklist (section 9), the test meant to prove the contract handles it, and that test's status. Tests are written as attempts to break the contract: each attack has a passing control that differs from it in one thing. Status is from the last full run, recorded at the bottom.
+
+**Passing** means the named test exists and passed. **Open** means there is no passing test, and the risk is reported as open. Nothing here has been audited.
+
+Where tests live:
+
+- Aiken: `on-chain/validators/pool.ak`, `on-chain/validators/swap.ak`, `on-chain/lib/bintide/*.ak`
+- TypeScript: `off-chain/src/bintide/math.test.ts`
+- Devnet end-to-end: `off-chain/src/bintide/pool.integration.test.ts`
+
+Invariant IDs refer to `docs/INVARIANTS.md`.
+
+## Pool and bins
+
+| Risk | Invariant | Test(s) | Status |
+|---|---|---|---|
+| A swap that gives the pool less than the fixed-price amount, by any rounding path, is rejected | S-2 | `swap_underpays_first_bin_by_one_unit_rejected`, `swap_underpays_last_bin_by_one_unit_rejected`, `sell_base_underpays_by_one_unit_rejected`, `swap_fee_rounding_one_unit_short_by_one_rejected`, `swap_largest_amounts_short_by_one_rejected`, `swap_fee_stays_in_bin` | Passing |
+| A bin datum that disagrees with the value in its UTxO is rejected | P-4, P-5 | `bin_output_changed_price_rejected`, `swap_changes_shares_rejected`, `utxo_without_beacon_not_accepted_as_bin`. Reserves are read from the value only; the datum holds none. | Passing |
+| One input cannot satisfy two outputs, and two inputs cannot share one output | P-7 | `double_satisfaction_two_bins_one_output_rejected`, `double_satisfaction_wrong_prev_input_rejected`, `swap_wrong_prev_input_rejected` | Passing |
+| A swap that skips a bin with liquidity at a better price is rejected | S-3 | `swap_skipping_bin_with_liquidity_rejected`, `swap_skipping_existing_bin_rejected`, `swap_not_starting_at_active_rejected`, `swap_starting_below_active_rejected`; control `swap_over_missing_index_accepted` | Passing |
+| A swap using more bins than the configured cap is rejected | S-4 | `swap_over_bin_cap_rejected`; control `swap_at_bin_cap_accepted`; the cap comes from `e2e_measure_bin_cap` | Passing |
+| Zero, one-unit and the largest amounts neither pass wrongly nor divide by zero | S-7 | `swap_zero_amount_rejected`, `swap_fee_rounding_one_unit_accepted`, `swap_fee_rounding_one_unit_short_by_one_rejected`, `swap_largest_amounts_accepted` (10^15 lovelace), `deposit_zero_shares_rejected`, `withdraw_rounding_one_share` | Passing |
+| | S-7 | The property test `swap_never_loses_value` | **Open:** not written. Proving it needs a property-testing library, not yet added or verified. |
+| A bin cannot be created at a price off the ladder | P-3 | `create_bin_wrong_price_rejected`; ladder vectors `ladder_extremes_vectors`, `ladder_one_step_up_and_down` (Aiken) and `ladder_matches_sdk_vectors` (TypeScript), both checked against values computed with Python | Passing |
+| A fake bin with a copied beacon cannot be used; only the pool's policy creates beacons | P-2, P-5 | `fake_beacon_from_other_policy_rejected`, `mint_beacon_through_shares_redeemer_rejected`, `create_bin_twice_same_index_rejected`, `create_bin_policy_requires_pool_state_spent` | Passing |
+| Nobody can redirect or take the stake credential | P-9 | `stake_credential_cannot_be_redirected`, `create_pool_with_stake_credential_rejected`, `swap_bin_output_redirected_rejected`, `bin_output_wrong_address_rejected` | Passing |
+
+## Shares
+
+| Risk | Invariant | Test(s) | Status |
+|---|---|---|---|
+| Shares are minted or burned only alongside a change to that bin's reserves by the matching value | H-1 | `mint_shares_without_bin_rejected`, `mint_more_shares_than_datum_change_rejected`, `withdraw_without_burn_rejected`, `swap_with_mint_rejected` | Passing |
+| The first deposit's locked shares can never be withdrawn; a tiny first deposit then a donation cannot inflate the share price | H-3 | `withdraw_all_tokens_leaves_locked_shares`, `first_deposit_inflation_attack_fails`, `first_deposit_mints_locked_shares_rejected`, `first_deposit_below_minimum_rejected` | Passing |
+| A withdrawal returns no more than the proportional value, rounded down | H-4 | `withdraw_more_than_proportional_rejected`, `withdraw_rounding_one_share`, `withdraw_takes_bin_rent_rejected`; control `withdraw_proportional_accepted` | Passing |
+| A one-sided deposit on the wrong side of the price is rejected | H-5 | `deposit_wrong_side_rejected`; controls `limit_order_deposit_above_active_accepted`, `deposit_both_assets_at_active_accepted` | Passing |
+
+## Pause (Settings from the contracts library)
+
+| Risk | Invariant | Test(s) | Status |
+|---|---|---|---|
+| Swaps, deposits and new bins are refused while paused | S-8, H-7 | `swap_while_paused_rejected`, `deposit_while_paused_rejected`, `create_bin_while_paused_rejected`; devnet `e2e_pause_semantics` | Passing |
+| A pause never blocks a withdrawal | H-6 | `withdraw_while_paused_accepted`; devnet `e2e_pause_semantics` | Passing |
+
+## Price observation, cover, stale state
+
+| Risk | Status |
+|---|---|
+| Price observation: wrong cumulative value, wide validity interval, bins from another pool | **Open:** phase 4, not built |
+| Cover: locked shares, double backing, payout cap, stale or wrong-pair price, divergence hold, double claim, underwriter withdrawals, premium below formula, no veto | **Open:** phase 6, not built |
+| Two competing swaps on one bin: exactly one lands, the SDK rebuilds the other (`e2e_competing_swaps_rebuild`) | **Open:** phase 5. Every swap spends the pool state, so two swaps can never both land; the SDK rebuild path is not written yet. |
+| Dust bins cannot stop a swap from being built within the limits, or the SDK says why | **Partly open.** Anyone can add an empty bin (paying its 2 ADA rent, kept by the bin for good), and a swap must step through every existing bin, so empty bins use up the 20-bin cap. A swap is never blocked: a long move takes several transactions, and the SDK quote reports `the swap needs more than 20 bins`. There is no test of this report yet. |
+
+## Last run
+
+2026-12-12, in the build container:
+
+- `aiken check`: 91 tests, 0 failed.
+- `vitest run src/bintide/`: 12 tests passed, including the 3 devnet tests.
+
+The full gate output (`just build`, `CARDANO_INIT_REQUIRE_DEVNET=1 just test`) is in the phase 2 report.

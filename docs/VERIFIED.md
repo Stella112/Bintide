@@ -38,7 +38,7 @@ Every external fact the project relies on: the claim, where it was read, and the
 | Claim | Source |
 |---|---|
 | `maxTxSize = 16384` bytes; `maxTxExecutionUnits = {memory 17,500,000, steps 10,000,000,000}`; `maxValueSize = 5000`; `maxCollateralInputs = 3`; `utxoCostPerByte = 4310`; protocol version 11.0; era Conway (epoch 331) | https://preprod.koios.rest/api/v1/cli_protocol_params and /tip |
-| Devnet protocol parameters (Yaci DevKit) | **UNVERIFIED**, to be read from the devnet in phase 2 |
+| Devnet (Yaci DevKit 0.12.0) protocol parameters: `maxTxSize = 16384`, `maxTxExMem = 16,500,000`, `maxTxExSteps = 10,000,000,000`. The devnet memory limit is 1 million below preprod's, so bin caps are measured against the devnet | read by `e2e_measure_bin_cap` with `provider.fetchProtocolParameters()`, 2026-12-12; `docs/MEASUREMENTS.md` |
 
 ## Aiken stdlib v4.0.0 (installed)
 
@@ -46,7 +46,12 @@ Every external fact the project relies on: the claim, where it was read, and the
 |---|---|
 | `aiken/math/rational` provides `new`, `from_int`, `mul`, `div`, `compare`, `floor`, `ceil`, `reduce`, `truncate` | `build/packages/aiken-lang-stdlib/lib/aiken/math/rational.ak` lines 34-481 |
 | `aiken/math` provides `pow`, `sqrt`, `log` | `build/packages/aiken-lang-stdlib/lib/aiken/math.ak` lines 95, 171, 223 |
-| Bitwise operations for the bins bitmap, and the bytearray integer encoding for beacon names | **UNVERIFIED**, to be read from the installed stdlib in phase 2 before use |
+| `bytearray.test_bit(self, ix)` reads bit `ix % 8` of byte `ix / 8`, most significant bit first (it indexes the byte, multiplies by `pow2(ix % 8)` mod 256 and compares with `#[128]`). The bins bitmap reads with it and `bitmap.set` writes in the same order; `bitmap_set_matches_test_bit` checks they agree | `build/packages/aiken-lang-stdlib/lib/aiken/primitive/bytearray.ak` line 154 |
+| `bytearray.from_int_big_endian(self, size)`, `push`, `take`, `drop`, `concat`, `length`: used for beacon and share names and for `bitmap.set` | same file, lines 23, 185, 205, 171, 216, 127 |
+| `list.at`, `zip`, `last`, `filter_map`, `sort`, `range`, `find` | `build/packages/aiken-lang-stdlib/lib/aiken/collection/list.ak` lines 85, 913, 241, 488, 841, 21, 133 |
+| `dict.is_empty` | `build/packages/aiken-lang-stdlib/lib/aiken/collection/dict.ak` line 392 |
+| `assets.add`, `from_lovelace`, `merge`, `negate`, `flatten`, `tokens`, `quantity_of`; the value type in stdlib v4 is `Assets` (there is no `Value`) | `build/packages/aiken-lang-stdlib/lib/cardano/assets.ak` lines 575, 124, 636, 528, 663, 426, 416 |
+| `withdraw_zero.accept_registration(certificate)` accepts `RegisterCredential` only, and refuses every other certificate, deregistration included | `build/packages/input-output-hk-contracts-library-aiken/lib/contracts_library/withdraw_zero.ak` line 22 |
 
 ## Toolchain
 
@@ -79,9 +84,19 @@ Primary build environment: a Docker container (`ubuntu:24.04`, `--init`, 3 GB me
 | The scaffold's off-chain integration test (GiftCard + Settings on a Yaci devnet) took 374 s in the server container | gate run on 2026-12-12 |
 | With `sleep infinity` as PID 1, devnet processes stay as zombies after teardown; the container runs with `--init` to reap them | `ps` inside the container after the gate run |
 
+## MeshJS 2.0.1 (installed, `off-chain/node_modules/@meshsdk/*/dist/index.d.ts`)
+
+| Claim | Source |
+|---|---|
+| `TxBuilder.build(parts, { payer, canSelect })`; parts `spend.plutus`, `spend.pubKey`, `mint.plutus`, `mint.native`, `output`, `referenceInput`, `withdrawal.plutus`, `certificate.stakeRegistration` | `@meshsdk/transaction` `index.d.ts`: `SpendPlutusParams`, `MintPlutusParams`, `OutputParams`, `WithdrawalPlutusParams` (`amount: bigint`), `StakeRegistrationParams` |
+| A Plutus script can be given as `{ reference: utxo }` (a reference script); `output({ scriptRef })` creates one | same file: `PlutusScriptInput`, `ScriptReferenceInput`, `OutputParams.scriptRef` |
+| A redeemer's data can be a function of the final transaction; `tx.output(label)` gives the index of the output with that label | same file: `RedeemerInput`, `RedeemerContext` |
+| `certificate.stakeRegistration` is the Conway certificate with a deposit (certificate 7), witnessed by `{ plutus, redeemer }`; the deprecated `legacyStakeRegistration` (certificate 0) is not used | same file: `CertificateBuilders` |
+| `deserializeDatum` decodes integers as `bigint`, so values above 2^53 keep their precision | checked in the container with a 10^19 field, 2026-12-12 |
+| `BuiltTx` exposes `tx` (CBOR hex), `txHash`, `fee` and `exUnits {mem, steps}`; a build whose scripts exceed the transaction's execution limits throws | `BuiltTxData` in the same file; the throw was observed in `e2e_measure_bin_cap` |
+
 ## UNVERIFIED
 
 - Pyth on Cardano: interface, the pyth-lazer-cardano library, and behaviour on devnet or preprod. Neither hackathon page mentions Pyth.
 - ContractsLibrary module names beyond Settings, its licence, and its order-book swap design.
 - Reference projects (Sundae v4, Charli3 dendrite banded pools, Aegis, MuesliSwap concentrated pools): structure and deployment status.
-- Cardano protocol limits (16,384-byte transaction size, execution unit limits) on the current preprod and devnet parameters.

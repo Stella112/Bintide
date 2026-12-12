@@ -1,6 +1,6 @@
 # BinTide invariants
 
-Status: **approved by the team on 2026-12-12** (phase 1 gate); validator review by the Aiken engineer continues alongside phase 2. This is the reviewer's checklist for every validator: each invariant names the validator that enforces it and the test that must prove it. Tests are written as attempts to break the contract. A planned test name is a commitment, not evidence; `docs/SECURITY.md` (phase 2 onward) tracks which tests exist and pass.
+Status: **approved by the team on 2026-12-12** (phase 1 gate); validator review by the Aiken engineer continues alongside phase 2. This is the reviewer's checklist for every validator: each invariant names the validator that enforces it and the test that must prove it. Tests are written as attempts to break the contract. A planned test name is a commitment, not evidence; `docs/SECURITY.md` tracks which tests exist and pass. In phase 2 three planned S-2 tests were each split into an accepted control and a rejected attack, and the names above were updated to match.
 
 Section references are to `docs/DESIGN.md`.
 
@@ -23,7 +23,7 @@ Section references are to `docs/DESIGN.md`.
 | ID | Invariant | Enforced by | Planned test(s) |
 |---|---|---|---|
 | S-1 | A `Swap` spend of a pool UTxO is valid only if the `swap` script ran (withdraw-0 credential present). | `pool_spend` via `authorization.is_authorized` | `swap_without_withdraw_zero_rejected` |
-| S-2 | Per bin, the pool receives at least the fixed-price amount after the fee: BuyBase `d_out * price_num <= (d_in - f) * PRICE_SCALE`; SellBase `d_out * PRICE_SCALE <= (d_in - f) * price_num`; `f = ceil(d_in * fee_bps / 10000)`. | `swap` | `swap_underpays_by_one_unit_rejected`, `swap_fee_rounding_one_unit`, `swap_largest_amounts`, `swap_fee_stays_in_bin` |
+| S-2 | Per bin, the pool receives at least the fixed-price amount after the fee: BuyBase `d_out * price_num <= (d_in - f) * PRICE_SCALE`; SellBase `d_out * PRICE_SCALE <= (d_in - f) * price_num`; `f = ceil(d_in * fee_bps / 10000)`. | `swap` | `swap_underpays_first_bin_by_one_unit_rejected`, `swap_underpays_last_bin_by_one_unit_rejected`, `sell_base_underpays_by_one_unit_rejected`, `swap_fee_rounding_one_unit_accepted`, `swap_fee_rounding_one_unit_short_by_one_rejected`, `swap_largest_amounts_accepted`, `swap_largest_amounts_short_by_one_rejected`, `swap_fee_stays_in_bin` |
 | S-3 | A swap starts at `active_index`, spends every existing bin up to its last bin in its direction, and every bin but the last ends with none of the taken asset. No bin with liquidity at a better price is skipped. | `swap` | `swap_skipping_bin_with_liquidity_rejected`, `swap_not_starting_at_active_rejected`, `swap_over_missing_index_accepted` |
 | S-4 | A swap uses at most `max_bins_per_swap` bins. | `swap` | `swap_over_bin_cap_rejected` |
 | S-5 | After a swap, `active_index` equals the last bin spent, and nothing else in the pool state changes. | `swap` | `swap_wrong_new_active_rejected` |

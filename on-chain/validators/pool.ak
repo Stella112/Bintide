@@ -30,7 +30,7 @@ use protocol_settings
 use bintide/fixtures.{
   bin_input, bin_output, bin_rent, bins_with, locked, pool_input,
   pool_output, price, redirected_address, ref, refs, swap_ran, tusd_policy,
-  user_input, user_output,
+  user_address, user_input, user_output,
 }
 use cardano/transaction.{Transaction as Tx}
 use helpers.{test_settings_policy, test_settings_token_name}
@@ -543,6 +543,12 @@ test deposit_while_paused_rejected() fail {
 
 test stake_credential_cannot_be_redirected() {
   let out = Output { ..bin_output(1, 10_050_000, 25_000_000, 0, Some(ref(1))), address: redirected_address() }
+  !run_deposit(1, 0, deposit_tx(bin_input(1, 1, 0, 0, 0), out, shares(1, 10_049_000), False))
+}
+
+test bin_output_wrong_address_rejected() {
+  // P-4: the bin's reserves sent to a key address.
+  let out = Output { ..bin_output(1, 10_050_000, 25_000_000, 0, Some(ref(1))), address: user_address() }
   !run_deposit(1, 0, deposit_tx(bin_input(1, 1, 0, 0, 0), out, shares(1, 10_049_000), False))
 }
 

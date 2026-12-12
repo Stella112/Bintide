@@ -2,7 +2,7 @@
 
 Status: **approved by the team on 2026-12-12** (phase 1 gate). No validator code is written until this document, `INVARIANTS.md` and the open items in `DECISIONS.md` are approved.
 
-Every external fact used here is recorded in `docs/VERIFIED.md`. Numbers that can only come from measurement (execution units, the bin cap per swap) are marked **TO MEASURE (phase 2)** and are not guessed.
+Every external fact used here is recorded in `docs/VERIFIED.md`. Numbers that can only come from measurement (execution units, the bin cap per swap) were marked TO MEASURE in phase 1 and are now filled in from the phase 2 devnet measurements (`docs/MEASUREMENTS.md`).
 
 ## 1. What BinTide is
 
@@ -54,7 +54,7 @@ All three uses are from `input-output-hk/contracts-library-aiken` v0.1.0, pinned
 | `min_index`, `max_index` | the ladder range in which bins may exist |
 | `min_first_deposit` | the smallest first deposit into a bin, in scaled value units |
 | `locked_shares` | shares locked forever by each bin's first deposit |
-| `max_bins_per_swap` | **TO MEASURE (phase 2)**, then fixed at pool creation |
+| `max_bins_per_swap` | fixed at pool creation; 20 in the demo pools, from the phase 2 measurement (decision D-17) |
 | `bin_rent` | lovelace each bin keeps for min-UTxO; not liquidity, never counted as reserve |
 | `active_index` | the bin the current price sits in |
 | `bins` | a bitmap with one bit per ladder index in `[min_index, max_index]`: bit set means that bin exists |
@@ -87,7 +87,7 @@ Every field except `active_index`, `bins` and `prev_input` is fixed at creation 
 
 `ladder(i)` for `i >= 0` is `floor(base_price_num * (10000 + step_bps)^i / 10000^i)`; for `i < 0` it is `floor(base_price_num * 10000^|i| / (10000 + step_bps)^|i|)`. The SDK computes the same function with BigInt.
 
-**Where it is checked (decision D-4).** The prompt asks to choose between computing a bin's price from its index in every validation and checking it against a neighbouring bin. This design proposes a third option: compute `ladder(index)` **once**, in `pool_policy` when the bin is created and its beacon minted, and require every later continuing output to carry the same `price_num`. Swaps and deposits then read the price from a datum that only the policy could have written, through a beacon only the policy could have minted. The cost of `ladder` at the extremes of `[min_index, max_index]` is **TO MEASURE (phase 2)**; if it does not fit the per-transaction budget, the range is narrowed, and the numbers are recorded in `VERIFIED.md`.
+**Where it is checked (decision D-4).** The prompt asks to choose between computing a bin's price from its index in every validation and checking it against a neighbouring bin. This design proposes a third option: compute `ladder(index)` **once**, in `pool_policy` when the bin is created and its beacon minted, and require every later continuing output to carry the same `price_num`. Swaps and deposits then read the price from a datum that only the policy could have written, through a beacon only the policy could have minted. Measured in phase 2: creating the bin at index 200 or -200 costs about 514,000 memory units and 185.5 million steps for the whole transaction (3% of the devnet memory limit), so the range `[-200, 200]` stays (`docs/MEASUREMENTS.md`).
 
 ## 6. Transactions
 

@@ -15,10 +15,10 @@ import {
 import { describe, expect, it } from "vitest";
 
 import { hasBundledBlueprint } from "../contract.js";
-import { resolveNetwork, waitForTx } from "../node.js";
+import { resolveNetwork, waitForTx, waitUntil } from "../node.js";
 import { launchSettings, ProtocolSettings } from "../settings.js";
 import { ladderPrice, minInFor, shareName } from "./math.js";
-import { ADA, amountOf, BinTidePool, type PoolConfig } from "./pool.js";
+import { ADA, amountOf, BinTidePool, quoteSwap, type PoolConfig } from "./pool.js";
 
 // Devnet end-to-end test (INVARIANTS E-1): create a pool, add bins, deposit
 // (including one-sided limit orders), swap across three bins, and withdraw a
@@ -44,73 +44,82 @@ async function poll<T>(fn: () => Promise<T>, ok: (v: T) => boolean, tries = 60):
   throw new Error("timed out waiting for the devnet");
 }
 
+/** A funded wallet, a Settings instance, tUSD and a pool with its reference scripts deployed. */
+async function setup() {
+  const provider = new YaciProvider(indexerUrl, adminUrl);
+  const brewed = MeshWallet.brew();
+  const words = Array.isArray(brewed) ? brewed : String(brewed).split(" ");
+  const wallet = new MeshWallet({
+    networkId: 0,
+    fetcher: provider,
+    submitter: provider,
+    key: { type: "mnemonic", words },
+  });
+  await wallet.init();
+  const address = await wallet.getChangeAddress();
+  await provider.addressTopup(address, "10");
+  await provider.addressTopup(address, "10000");
+  await provider.addressTopup(address, "10000");
+  await poll(() => provider.fetchAddressUTxOs(address), (u) => u.length >= 3);
+
+  const network = await resolveNetwork(
+    { network: "preprod", networkId: 0, provider: { kind: "yaci", url: indexerUrl, adminUrl }, mnemonic: words },
+    provider,
+  );
+  const submit = async (built: BuiltTx) => {
+    await built.sign();
+    await built.submit();
+    await waitForTx(provider, built.txHash, address);
+    return built.txHash;
+  };
+
+  // Settings, unpaused.
+  const launch = await launchSettings({ provider, wallet, network, applyDelay: 0 });
+  await submit(launch.built);
+  const settings = new ProtocolSettings({ provider, wallet, network, deployment: launch.deployment });
+
+  // tUSD: TESTNET FIXTURE, a token minted by a key-signed native script.
+  const tusdScript: NativeScript = { type: "sig", keyHash: resolvePaymentKeyHash(address) };
+  const tusdPolicy = resolveNativeScriptHash(tusdScript);
+  const tusdName = Buffer.from("tUSD").toString("hex");
+  const tusd = tusdPolicy + tusdName;
+  const builder = new TxBuilder({ network, provider });
+  await submit(
+    await builder.build([mint.native({ script: tusdScript, assets: { [tusdName]: 1_000_000_000_000n } })], {
+      payer: wallet,
+    }),
+  );
+
+  // The pool. The seed is any wallet UTxO; the scripts are derived from it.
+  const seedUtxo = (await provider.fetchAddressUTxOs(address)).find((u) => amountOf(u, "lovelace") > 1_000_000_000n)!;
+  const seed = { txHash: seedUtxo.input.txHash, outputIndex: seedUtxo.input.outputIndex };
+  const draft = new BinTidePool({ provider, network, wallet }, { seed, settings: settings.ref });
+  const deployHash = await submit(await draft.deployScripts());
+  const deployed = await provider.fetchUTxOs(deployHash);
+  const byHash = (h: string) => {
+    const u = deployed.find((o: UTxO) => o.output.scriptHash === h);
+    if (!u) throw new Error(`reference script ${h} not in deploy tx`);
+    return { txHash: u.input.txHash, outputIndex: u.input.outputIndex };
+  };
+  const s = draft.scripts;
+  const pool = new BinTidePool(
+    { provider, network, wallet },
+    {
+      seed,
+      settings: settings.ref,
+      refScripts: { policy: byHash(s.poolId), spend: byHash(s.spendHash), swap: byHash(s.swapHash) },
+    },
+  );
+  return { provider, address, submit, pool, settings, tusd, tusdPolicy, tusdName };
+
+}
+
+/** The bin cap the demo pools use, set from e2e_measure_bin_cap. */
+const DEMO_MAX_BINS = 20;
+
 (canRun ? describe : describe.skip)("BinTide pool on a Yaci devnet", () => {
-  it("creates a pool, swaps across three bins and withdraws with fees", async () => {
-    const provider = new YaciProvider(indexerUrl, adminUrl);
-    const brewed = MeshWallet.brew();
-    const words = Array.isArray(brewed) ? brewed : String(brewed).split(" ");
-    const wallet = new MeshWallet({
-      networkId: 0,
-      fetcher: provider,
-      submitter: provider,
-      key: { type: "mnemonic", words },
-    });
-    await wallet.init();
-    const address = await wallet.getChangeAddress();
-    await provider.addressTopup(address, "10");
-    await provider.addressTopup(address, "10000");
-    await provider.addressTopup(address, "10000");
-    await poll(() => provider.fetchAddressUTxOs(address), (u) => u.length >= 3);
-
-    const network = await resolveNetwork(
-      { network: "preprod", networkId: 0, provider: { kind: "yaci", url: indexerUrl, adminUrl }, mnemonic: words },
-      provider,
-    );
-    const submit = async (built: BuiltTx) => {
-      await built.sign();
-      await built.submit();
-      await waitForTx(provider, built.txHash, address);
-      return built.txHash;
-    };
-
-    // Settings, unpaused.
-    const launch = await launchSettings({ provider, wallet, network, applyDelay: 0 });
-    await submit(launch.built);
-    const settings = new ProtocolSettings({ provider, wallet, network, deployment: launch.deployment });
-
-    // tUSD: TESTNET FIXTURE, a token minted by a key-signed native script.
-    const tusdScript: NativeScript = { type: "sig", keyHash: resolvePaymentKeyHash(address) };
-    const tusdPolicy = resolveNativeScriptHash(tusdScript);
-    const tusdName = Buffer.from("tUSD").toString("hex");
-    const tusd = tusdPolicy + tusdName;
-    const builder = new TxBuilder({ network, provider });
-    await submit(
-      await builder.build([mint.native({ script: tusdScript, assets: { [tusdName]: 1_000_000_000_000n } })], {
-        payer: wallet,
-      }),
-    );
-
-    // The pool. The seed is any wallet UTxO; the scripts are derived from it.
-    const seedUtxo = (await provider.fetchAddressUTxOs(address)).find((u) => amountOf(u, "lovelace") > 1_000_000_000n)!;
-    const seed = { txHash: seedUtxo.input.txHash, outputIndex: seedUtxo.input.outputIndex };
-    const draft = new BinTidePool({ provider, network, wallet }, { seed, settings: settings.ref });
-    const deployHash = await submit(await draft.deployScripts());
-    const deployed = await provider.fetchUTxOs(deployHash);
-    const byHash = (h: string) => {
-      const u = deployed.find((o: UTxO) => o.output.scriptHash === h);
-      if (!u) throw new Error(`reference script ${h} not in deploy tx`);
-      return { txHash: u.input.txHash, outputIndex: u.input.outputIndex };
-    };
-    const s = draft.scripts;
-    const pool = new BinTidePool(
-      { provider, network, wallet },
-      {
-        seed,
-        settings: settings.ref,
-        refScripts: { policy: byHash(s.poolId), spend: byHash(s.spendHash), swap: byHash(s.swapHash) },
-      },
-    );
-
+  it("e2e_pool_lifecycle: creates a pool, swaps across three bins and withdraws with fees", async () => {
+    const { provider, address, submit, pool, tusd, tusdPolicy, tusdName } = await setup();
     const config: PoolConfig = {
       base: ADA,
       quote: { policy: tusdPolicy, name: tusdName },
@@ -121,7 +130,7 @@ async function poll<T>(fn: () => Promise<T>, ok: (v: T) => boolean, tries = 60):
       maxIndex: 200,
       minFirstDeposit: 1_000_000n * 1_000_000_000_000n,
       lockedShares: 1_000n,
-      maxBinsPerSwap: 5,
+      maxBinsPerSwap: DEMO_MAX_BINS,
       binRent: 2_000_000n,
     };
     await submit(await pool.createPool(config, 0));
@@ -176,5 +185,116 @@ async function poll<T>(fn: () => Promise<T>, ok: (v: T) => boolean, tries = 60):
     // 4_011_033 tUSD for 10 ADA at 0.4 is more than the 4_000_000 the ADA
     // was worth at the bin price: the fee earned, less the locked share.
     expect(gained > 4_000_000n * 3_999_000n / 4_000_000n).toBe(true);
+  }, 900_000);
+
+  // INVARIANTS E-3 (e2e_measure_bin_cap): how many bins one swap can cross.
+  // Builds (does not submit) swaps over 1..N bins and records size and
+  // execution units against the preprod limits read in docs/VERIFIED.md.
+  it("e2e_measure_bin_cap: the largest swap that fits the transaction limits", async () => {
+    const { provider, submit, pool, tusdPolicy, tusdName } = await setup();
+    const N = Number(process.env.BINTIDE_MEASURE_BINS ?? "24");
+    const config: PoolConfig = {
+      base: ADA,
+      quote: { policy: tusdPolicy, name: tusdName },
+      basePriceNum: 400_000_000_000n,
+      stepBps: 50n,
+      feeBps: 30n,
+      minIndex: -200,
+      maxIndex: 200,
+      minFirstDeposit: 1_000_000n * 1_000_000_000_000n,
+      lockedShares: 1_000n,
+      // Not a cap for this measurement: the real cap is set from its result.
+      maxBinsPerSwap: 200,
+      binRent: 2_000_000n,
+    };
+    await submit(await pool.createPool(config, 0));
+    for (let i = 0; i < N; i++) {
+      await submit(await pool.addBin(i));
+      await submit(await pool.deposit(i, 3_000_000n, 0n));
+    }
+    const pp = await provider.fetchProtocolParameters();
+    console.log(
+      `[measure] devnet limits: maxTxSize=${pp.maxTxSize} maxTxExMem=${pp.maxTxExMem} maxTxExSteps=${pp.maxTxExSteps}`,
+    );
+    const state = await pool.poolState();
+    const bins = await pool.bins(config);
+    // Preprod limits (docs/VERIFIED.md, from Koios): 16384 bytes, 17.5M mem, 10G steps.
+    const fits = (size: number, mem: bigint, steps: bigint) =>
+      size <= 16_384 && mem <= 17_500_000n && steps <= 10_000_000_000n;
+    let largest = 0;
+    for (let k = 1; k <= N; k++) {
+      // Drain k-1 bins and buy 1 ADA in the k-th.
+      let amount = 0n;
+      for (const b of bins.slice(0, k - 1)) amount += minInFor(b.x, b.priceNum, config.feeBps, true);
+      amount += minInFor(1_000_000n, bins[k - 1]!.priceNum, config.feeBps, true);
+      const quote = quoteSwap(state, bins, true, amount);
+      expect(quote.legs.length).toBe(k);
+      try {
+        const built = await pool.buildSwap(state, quote);
+        const size = built.tx.length / 2;
+        const ok = fits(size, built.exUnits.mem, built.exUnits.steps);
+        console.log(
+          `[measure] bins=${k} size=${size} mem=${built.exUnits.mem} steps=${built.exUnits.steps} fee=${built.fee} fitsPreprod=${ok}`,
+        );
+        if (!ok) break;
+        largest = k;
+      } catch (e) {
+        console.log(`[measure] bins=${k} build failed: ${(e as Error).message.split("\n")[0]}`);
+        break;
+      }
+    }
+    console.log(`[measure] largest swap that fits the limits: ${largest} bins`);
+    // The demo pools use max_bins_per_swap = DEMO_MAX_BINS (docs/DECISIONS.md D-17).
+    expect(largest).toBeGreaterThanOrEqual(DEMO_MAX_BINS);
+
+    // DECISIONS D-4: the ladder price is computed only when a bin is created.
+    // Its cost at the two ends of the index range:
+    for (const i of [config.maxIndex, config.minIndex]) {
+      const built = await pool.addBin(i);
+      console.log(`[measure] add bin ${i}: size=${built.tx.length / 2} mem=${built.exUnits.mem} steps=${built.exUnits.steps}`);
+      expect(fits(built.tx.length / 2, built.exUnits.mem, built.exUnits.steps)).toBe(true);
+    }
+  }, 1_800_000);
+
+  // INVARIANTS E-4 / DECISIONS D-7: a pause blocks swaps, deposits and new
+  // bins; it never blocks a withdrawal.
+  it("e2e_pause_semantics: pause blocks swaps and deposits, never withdrawals", async () => {
+    const { provider, address, submit, pool, settings, tusdPolicy, tusdName } = await setup();
+    const config: PoolConfig = {
+      base: ADA,
+      quote: { policy: tusdPolicy, name: tusdName },
+      basePriceNum: 400_000_000_000n,
+      stepBps: 50n,
+      feeBps: 30n,
+      minIndex: -200,
+      maxIndex: 200,
+      minFirstDeposit: 1_000_000n * 1_000_000_000_000n,
+      lockedShares: 1_000n,
+      maxBinsPerSwap: DEMO_MAX_BINS,
+      binRent: 2_000_000n,
+    };
+    await submit(await pool.createPool(config, 0));
+    await submit(await pool.addBin(0));
+    await submit(await pool.deposit(0, 10_000_000n, 0n));
+
+    const proposal = await settings.proposePaused(true);
+    await submit(proposal.built);
+    await waitUntil(provider, proposal.applyAfter);
+    await submit(await settings.apply());
+    expect((await settings.read()).paused).toBe(true);
+
+    // Each build runs the scripts, so a rejected one throws.
+    await expect(pool.deposit(0, 5_000_000n, 0n)).rejects.toThrow();
+    await expect(pool.addBin(1)).rejects.toThrow();
+    const { pool: state, quote } = await pool.quote(true, 1_000_000n);
+    await expect(pool.buildSwap(state, quote)).rejects.toThrow();
+
+    const shares = 10_000_000n * 400_000_000_000n / 1_000_000_000_000n - config.lockedShares;
+    const before = (await provider.fetchAddressUTxOs(address)).reduce((s, u) => s + amountOf(u, "lovelace"), 0n);
+    const withdraw = await pool.withdraw(0, shares);
+    await submit(withdraw);
+    const after = (await provider.fetchAddressUTxOs(address)).reduce((s, u) => s + amountOf(u, "lovelace"), 0n);
+    // floor(10_000_000 * 3_999_000 / 4_000_000) = 9_997_500 lovelace, less the fee.
+    expect(after - before).toBe(9_997_500n - withdraw.fee);
   }, 900_000);
 });
