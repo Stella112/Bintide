@@ -566,7 +566,7 @@
     },
     "/cover/quote": {
       "get": {
-        "summary": "Quote on-chain parametric cover for a position (not built)",
+        "summary": "Quote on-chain parametric cover for a position",
         "operationId": "getCoverQuote",
         "parameters": [
           {
@@ -584,7 +584,7 @@
             "required": true,
             "description": "Cover term in ms.",
             "schema": {
-              "type": "integer"
+              "type": "string"
             }
           },
           {
@@ -595,11 +595,58 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "coverBps",
+            "in": "query",
+            "required": false,
+            "description": "Share of the shortfall paid, in bps (default 8000).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "deductible",
+            "in": "query",
+            "required": false,
+            "description": "Lovelace of shortfall not paid (default 0).",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "Always 501: Range Cover is phase 6 and not built.",
+            "description": "The cover quote: bins and shares covered, entry amounts, cap, cover percentage, deductible, term end, the premium the contract requires (a model, not an actuarial rate), utilisation, and the validity window.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/build/cover": {
+      "post": {
+        "summary": "Build an unsigned cover purchase for a position",
+        "operationId": "postBuildCover",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The cover quote and the unsigned transaction that locks the shares and pays the premium. The owner's wallet signs it.",
             "content": {
               "application/json": {
                 "schema": {
@@ -618,8 +665,84 @@
               }
             }
           },
-          "501": {
-            "description": "Not built.",
+          "422": {
+            "description": "The quote cannot be filled; the error says why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "positionId",
+                  "termMs",
+                  "cap"
+                ],
+                "properties": {
+                  "positionId": {
+                    "type": "string",
+                    "description": "<pool id>:<owner address>."
+                  },
+                  "termMs": {
+                    "type": "string",
+                    "description": "Cover term in ms."
+                  },
+                  "cap": {
+                    "type": "string",
+                    "description": "Cover cap in lovelace."
+                  },
+                  "coverBps": {
+                    "type": "string",
+                    "description": "Share of the shortfall paid, in bps (default 8000)."
+                  },
+                  "deductible": {
+                    "type": "string",
+                    "description": "Lovelace of shortfall not paid (default 0)."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/cover/pool/{pair}": {
+      "get": {
+        "summary": "The cover pool's solvency",
+        "operationId": "getCoverPoolPair",
+        "parameters": [
+          {
+            "name": "pair",
+            "in": "path",
+            "required": true,
+            "description": "The pair as \"<base unit>-<quote unit>\"; ADA is \"lovelace\", a token is its policy id and hex name.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Underwriter capital, reserved liabilities, available capacity, utilisation, the total cover cap and what can be withdrawn now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is invalid.",
             "content": {
               "application/json": {
                 "schema": {
