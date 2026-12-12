@@ -34,7 +34,8 @@ Invariant IDs refer to `docs/INVARIANTS.md`.
 | Shares are minted or burned only alongside a change to that bin's reserves by the matching value | H-1 | `mint_shares_without_bin_rejected`, `mint_more_shares_than_datum_change_rejected`, `withdraw_without_burn_rejected`, `swap_with_mint_rejected` | Passing |
 | The first deposit's locked shares can never be withdrawn; a tiny first deposit then a donation cannot inflate the share price | H-3 | `withdraw_all_tokens_leaves_locked_shares`, `first_deposit_inflation_attack_fails`, `first_deposit_mints_locked_shares_rejected`, `first_deposit_below_minimum_rejected` | Passing |
 | A withdrawal returns no more than the proportional value, rounded down | H-4 | `withdraw_more_than_proportional_rejected`, `withdraw_rounding_one_share`, `withdraw_takes_bin_rent_rejected`; control `withdraw_proportional_accepted` | Passing |
-| A one-sided deposit on the wrong side of the price is rejected | H-5 | `deposit_wrong_side_rejected`; controls `limit_order_deposit_above_active_accepted`, `deposit_both_assets_at_active_accepted` | Passing |
+| A one-sided deposit on the wrong side of the price is rejected | H-5 | `deposit_wrong_side_rejected`; controls `limit_order_deposit_above_active_accepted`, `deposit_both_assets_at_active_accepted`; on devnet, `e2e_shared_bin_limit_orders` | Passing |
+| Providers sharing a bin are paid pro rata, fees included, rounded down, and the locked shares stay in the bin | H-2, H-3, H-4 | devnet `e2e_shared_bin_limit_orders`: provider A put in 10 ADA and withdrew 10,027,401 lovelace, provider B put in 5 ADA and withdrew 5,014,949, and 2,495 lovelace stays behind the 1,000 locked shares, all as computed with Python | Passing |
 
 ## Pause (Settings from the contracts library)
 

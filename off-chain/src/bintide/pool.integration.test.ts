@@ -121,7 +121,7 @@ async function setup() {
       refScripts: { policy: byHash(s.poolId), spend: byHash(s.spendHash), swap: byHash(s.swapHash) },
     },
   );
-  return { provider, address, submit, pool, settings, tusd, tusdPolicy, tusdName };
+  return { provider, network, wallet, address, submit, pool, settings, tusd, tusdPolicy, tusdName };
 
 }
 
@@ -307,5 +307,94 @@ const DEMO_MAX_BINS = 20;
     const after = (await provider.fetchAddressUTxOs(address)).reduce((s, u) => s + amountOf(u, "lovelace"), 0n);
     // floor(10_000_000 * 3_999_000 / 4_000_000) = 9_997_500 lovelace, less the fee.
     expect(after - before).toBe(9_997_500n - withdraw.fee);
+  }, 900_000);
+
+  // Phase 3 gate (INVARIANTS H-1 to H-5, E-1): two providers share a limit
+  // order above the price, a third limit order sits below it, a buy fills the
+  // shared bin in part, a sell crosses it back and fills the order below, and
+  // every provider withdraws their proportional share with the fees earned.
+  // Expected amounts were computed independently with Python integers.
+  it("e2e_shared_bin_limit_orders: two providers, fills both ways, fees paid pro rata", async () => {
+    const { provider, network, address, submit, pool, tusd, tusdPolicy, tusdName } = await setup();
+    const config: PoolConfig = {
+      base: ADA,
+      quote: { policy: tusdPolicy, name: tusdName },
+      basePriceNum: 400_000_000_000n,
+      stepBps: 50n,
+      feeBps: 30n,
+      minIndex: -200,
+      maxIndex: 200,
+      minFirstDeposit: 1_000_000n * 1_000_000_000_000n,
+      lockedShares: 1_000n,
+      maxBinsPerSwap: DEMO_MAX_BINS,
+      binRent: 2_000_000n,
+    };
+    // A second provider, B, with its own wallet.
+    const words = MeshWallet.brew() as string[];
+    const walletB = new MeshWallet({ networkId: 0, fetcher: provider, submitter: provider, key: { type: "mnemonic", words } });
+    await walletB.init();
+    const addressB = await walletB.getChangeAddress();
+    await provider.addressTopup(addressB, "10");
+    await provider.addressTopup(addressB, "1000");
+    await poll(() => provider.fetchAddressUTxOs(addressB), (u) => u.length >= 2);
+    const poolB = new BinTidePool({ provider, network, wallet: walletB }, pool.deployment);
+    const submitB = async (built: BuiltTx) => {
+      await built.sign();
+      await built.submit();
+      await waitForTx(provider, built.txHash, addressB);
+    };
+    const bin = async (i: number) => (await pool.bins(config)).find((b) => b.index === i)!;
+    const sharesOf = async (addr: string, i: number) =>
+      (await provider.fetchAddressUTxOs(addr)).reduce((s, u) => s + amountOf(u, pool.poolId + shareName(i)), 0n);
+
+    await submit(await pool.createPool(config, 0));
+    for (const i of [-1, 0, 1]) await submit(await pool.addBin(i));
+
+    // Limit order to sell ADA at 0.402, shared by A (10 ADA, first) and B (5 ADA).
+    await submit(await pool.deposit(1, 10_000_000n, 0n));
+    await submitB(await poolB.deposit(1, 5_000_000n, 0n));
+    // Limit order to buy ADA at 0.398009950248: A, 4 tUSD.
+    await submit(await pool.deposit(-1, 0n, 4_000_000n));
+    expect(await sharesOf(address, 1)).toBe(4_019_000n); // 4_020_000 less 1_000 locked
+    expect(await sharesOf(addressB, 1)).toBe(2_010_000n);
+    expect((await bin(1)).totalShares).toBe(6_030_000n);
+    expect(await sharesOf(address, -1)).toBe(3_999_000n);
+
+    // A wrong-side deposit is rejected by the validator when built (H-5).
+    await expect(pool.deposit(1, 0n, 1_000_000n)).rejects.toThrow();
+
+    // Buy with 3 tUSD: steps over empty bin 0, fills bin 1 in part.
+    const buy = await pool.quote(true, 3_000_000n);
+    expect(buy.quote.legs.map((l) => [l.bin.index, l.dIn, l.dOut])).toEqual([
+      [0, 0n, 0n],
+      [1, 3_000_000n, 7_440_298n],
+    ]);
+    await submit(await pool.buildSwap(buy.pool, buy.quote));
+    expect((await pool.poolState()).activeIndex).toBe(1);
+    expect([(await bin(1)).x, (await bin(1)).y]).toEqual([7_559_702n, 3_000_000n]);
+
+    // Sell 10 ADA: buys back all 3 tUSD in bin 1, steps over bin 0, fills
+    // the order below in part.
+    const sell = await pool.quote(false, 10_000_000n);
+    expect(sell.quote.legs.map((l) => [l.bin.index, l.dIn, l.dOut])).toEqual([
+      [1, 7_485_143n, 3_000_000n],
+      [0, 0n, 0n],
+      [-1, 2_514_857n, 997_935n],
+    ]);
+    await submit(await pool.buildSwap(sell.pool, sell.quote));
+    expect((await pool.poolState()).activeIndex).toBe(-1);
+    expect([(await bin(1)).x, (await bin(1)).y]).toEqual([15_044_845n, 0n]);
+
+    // Withdrawals, rounded down, with the fees from both trades.
+    await submit(await pool.withdraw(1, 4_019_000n));
+    expect((await bin(1)).x).toBe(15_044_845n - 10_027_401n); // A: 10 ADA in, 10.027401 out
+    await submitB(await poolB.withdraw(1, 2_010_000n));
+    expect((await bin(1)).x).toBe(2_495n); // B: 5 ADA in, 5.014949 out
+    expect((await bin(1)).totalShares).toBe(1_000n); // only the locked shares remain
+    await submit(await pool.withdraw(-1, 3_999_000n));
+    expect([(await bin(-1)).x, (await bin(-1)).y]).toEqual([2_514_857n - 2_514_228n, 3_002_065n - 3_001_314n]);
+    // Nothing is left to withdraw: the locked shares were never minted (H-3).
+    expect(await sharesOf(address, 1)).toBe(0n);
+    expect(await sharesOf(addressB, 1)).toBe(0n);
   }, 900_000);
 });

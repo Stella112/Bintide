@@ -58,6 +58,7 @@ Section references are to `docs/DESIGN.md`.
 | E-2 | Two competing swaps against the same pool state: exactly one lands, and the SDK rebuilds and lands the other | `e2e_competing_swaps_rebuild` |
 | E-3 | Largest swap that fits the transaction and execution limits, used to set `max_bins_per_swap` | `e2e_measure_bin_cap` |
 | E-4 | Pause blocks swaps and deposits but not withdrawals | `e2e_pause_semantics` |
+| E-5 | Two providers share a limit order above the price, a third order sits below it; a buy fills the shared bin in part, a sell crosses it back and fills the order below; each provider withdraws their proportional share with the fees earned, and the locked shares stay | `e2e_shared_bin_limit_orders` |
 
 ## Out of tier 1 scope (see `PROPOSALS.md`)
 
