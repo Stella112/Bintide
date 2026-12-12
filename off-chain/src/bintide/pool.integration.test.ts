@@ -60,6 +60,24 @@ async function poll<T>(fn: () => Promise<T>, ok: (v: T) => boolean, tries = 60):
   throw new Error("timed out waiting for the devnet");
 }
 
+/**
+ * Fund an address from the devnet faucet. The Yaci faucet sometimes answers
+ * "Topup failed" (HTTP 500) under load, with nothing in its log (it failed the
+ * phase 4 and phase 5 gates in setup, before any BinTide transaction), so a
+ * refused top-up is retried. Only the funding is retried: no test assertion.
+ */
+async function topup(provider: YaciProvider, address: string, ada: string, tries = 6): Promise<void> {
+  for (let i = 1; ; i++) {
+    try {
+      await provider.addressTopup(address, ada);
+      return;
+    } catch (e) {
+      if (i >= tries || !/Topup failed/.test(JSON.stringify(e) + String(e))) throw e;
+      await wait(5_000);
+    }
+  }
+}
+
 /** A funded wallet, a Settings instance, tUSD and a pool with its reference scripts deployed. */
 async function setup() {
   const provider = new YaciProvider(indexerUrl, adminUrl);
@@ -73,9 +91,9 @@ async function setup() {
   });
   await wallet.init();
   const address = await wallet.getChangeAddress();
-  await provider.addressTopup(address, "10");
-  await provider.addressTopup(address, "10000");
-  await provider.addressTopup(address, "10000");
+  await topup(provider, address, "10");
+  await topup(provider, address, "10000");
+  await topup(provider, address, "10000");
   await poll(() => provider.fetchAddressUTxOs(address), (u) => u.length >= 3);
 
   const network = await resolveNetwork(
@@ -339,8 +357,8 @@ const DEMO_MAX_BINS = 20;
     const walletB = new MeshWallet({ networkId: 0, fetcher: provider, submitter: provider, key: { type: "mnemonic", words } });
     await walletB.init();
     const addressB = await walletB.getChangeAddress();
-    await provider.addressTopup(addressB, "10");
-    await provider.addressTopup(addressB, "1000");
+    await topup(provider, addressB, "10");
+    await topup(provider, addressB, "1000");
     await poll(() => provider.fetchAddressUTxOs(addressB), (u) => u.length >= 2);
     const poolB = new BinTidePool({ provider, network, wallet: walletB }, pool.deployment);
     const submitB = async (built: BuiltTx) => {
@@ -526,7 +544,7 @@ const DEMO_MAX_BINS = 20;
     const walletB = new MeshWallet({ networkId: 0, fetcher: provider, submitter: provider, key: { type: "mnemonic", words } });
     await walletB.init();
     const addressB = await walletB.getChangeAddress();
-    await provider.addressTopup(addressB, "1000");
+    await topup(provider, addressB, "1000");
     await poll(() => provider.fetchAddressUTxOs(addressB), (u) => u.length >= 1);
     const sdkA = new BinTide({ provider, network, pools: [record], wallet });
     const sdkB = new BinTide({ provider, network, pools: [record], wallet: walletB });
