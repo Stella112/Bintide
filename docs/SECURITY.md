@@ -63,13 +63,13 @@ All tests are in `on-chain/validators/observation.ak`; the devnet path is `e2e_o
 | Risk | Status |
 |---|---|
 | Cover: locked shares, double backing, payout cap, stale or wrong-pair price, divergence hold, double claim, underwriter withdrawals, premium below formula, no veto | **Open:** phase 6, not built |
-| Two competing swaps on one bin: exactly one lands, the SDK rebuilds the other | **Passing (pending the phase 5 gate):** devnet `e2e_competing_swaps_rebuild`. The second transaction built on the old state is rejected by the ledger; `buildSwap` refuses the stale quote; `executeSwap` rebuilds it and it lands with the quoted output. |
+| Two competing swaps on one bin: exactly one lands, the SDK rebuilds the other | **Passing:** devnet `e2e_competing_swaps_rebuild`. The second transaction built on the old state is rejected by the ledger; `buildSwap` refuses the stale quote; `executeSwap` rebuilds it and it lands with the quoted output. |
 | Dust bins cannot stop a swap from being built within the limits, or the SDK says why | **Partly open.** Anyone can add an empty bin (paying its 2 ADA rent, kept by the bin for good), and a swap must step through every existing bin, so empty bins use up the 20-bin cap. A swap is never blocked: a long move takes several transactions, and the SDK quote reports `the swap needs more than 20 bins`. There is no test of this report yet. |
 
 ## Last run
 
-The phase 4 gate, on a fresh clone of commit `41787c5`:
+The phase 5 gate, on a fresh clone of commit `7f2c6b6`:
 
 - `just build`: exit 0.
-- `CARDANO_INIT_REQUIRE_DEVNET=1 just test`: exit 0. Aiken 306 checks, 0 errors (108 tests, including the 22 observation tests); off-chain 28 of 28 tests, including the 5 devnet tests; the scaffold's devnet smoke test passed. The bin measurement in this run: 23 bins.
-- Two earlier attempts on the same commit failed in the devnet, not in a test assertion: the faucet returned "Topup failed" and one test hung, then the indexer (Yaci Store) stopped at block 10. The third attempt, after a clean restart, passed. Devnet flakiness is recorded as a known issue in `MEASUREMENTS.md`.
+- `CARDANO_INIT_REQUIRE_DEVNET=1 just test`: exit 0. Aiken 306 checks, 0 errors; off-chain 44 of 44 tests, including the 7 devnet tests (`e2e_competing_swaps_rebuild` and `e2e_demo_client` new in phase 5); the scaffold's devnet smoke test passed.
+- Two earlier runs failed in the devnet, not in a test assertion: on `33ddc68` the faucet refused four top-ups ("Topup failed") in test setup, which led to commit `7f2c6b6` (setup retries a refused top-up; no assertion changed); on `7f2c6b6` the indexer stopped at block 4 and the devnet never started. The third run passed.

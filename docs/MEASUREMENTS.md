@@ -63,5 +63,5 @@ The largest update uses about 50% of the devnet's memory limit (16,500,000) and 
 
 ## Devnet reliability (known issue)
 
-On the 1.5-CPU container used for the gates, the Yaci devnet has failed three times across phases 2 to 4 without any test assertion failing: the indexer (Yaci Store) stopped syncing (at block 7 twice, at block 10 once), and the faucet returned "Topup failed" (HTTP 500), once leaving a test hung until its timeout. Each time, a clean restart (removing `~/.yaci-cli/local-clusters` and the store logs) and a rerun passed.
+On the 1.5-CPU container used for the gates (on a 2-core VPS that also runs other services), the Yaci devnet has failed five times across phases 2 to 5 without any test assertion failing: the indexer (Yaci Store) stopped syncing (at block 7 twice, at block 10 once, at block 4 once), and the faucet returned "Topup failed" (HTTP 500), once leaving a test hung until its timeout, once failing four tests in setup. Since phase 5 the devnet tests retry a refused top-up (6 tries, 5 s apart); only the funding is retried. Each time, a clean restart (removing `~/.yaci-cli/local-clusters` and the store logs) and a rerun passed.
 
