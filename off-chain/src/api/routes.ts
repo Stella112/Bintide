@@ -4,7 +4,7 @@
 // the contracts. Amounts and prices travel as decimal strings (they exceed
 // JavaScript numbers); prices are scaled by 10^12, quote per base unit.
 
-import { type BinTide, parsePair, type Pair, type SwapRequest } from "../bintide/sdk.js";
+import { type BinTide, parsePair, splitPositionId, type Pair, type SwapRequest } from "../bintide/sdk.js";
 
 export type ParamSpec = {
   name: string;
@@ -109,6 +109,27 @@ const SWAP_PARAMS: ParamSpec[] = [
   { name: "slippageBps", in: "query", required: false, type: "integer", description: "Tolerance for rebuilding against moved state (default 50)." },
   { name: "maxBins", in: "query", required: false, type: "integer", description: "Refuse a quote that crosses more bins (default the pool's cap)." },
 ];
+
+const COVER_PARAMS: ParamSpec[] = [
+  { name: "positionId", in: "query", required: true, type: "string", description: "<pool id>:<owner address>." },
+  { name: "termMs", in: "query", required: true, type: "string", description: "Cover term in ms." },
+  { name: "cap", in: "query", required: true, type: "string", description: "Cover cap in lovelace." },
+  { name: "coverBps", in: "query", required: false, type: "string", description: "Share of the shortfall paid, in bps (default 8000)." },
+  { name: "deductible", in: "query", required: false, type: "string", description: "Lovelace of shortfall not paid (default 0)." },
+];
+
+async function coverQuote(sdk: BinTide, input: Record<string, string>) {
+  const id = str(input, "positionId");
+  try {
+    splitPositionId(id);
+  } catch (e) {
+    throw new BadRequest((e as Error).message);
+  }
+  return sdk.quoteCover(id, big(input, "termMs")!, big(input, "cap")!, {
+    coverBps: big(input, "coverBps", true),
+    deductible: big(input, "deductible", true),
+  });
+}
 
 const asBody = (params: ParamSpec[]): BodySpec =>
   Object.fromEntries(params.map((p) => [p.name, { description: p.description, type: p.type, required: p.required, ...(p.enum ? { enum: p.enum } : {}) }]));
@@ -229,16 +250,32 @@ export const routes: Route[] = [
   {
     method: "GET",
     path: "/cover/quote",
-    summary: "Quote on-chain parametric cover for a position (not built)",
-    params: [
-      { name: "positionId", in: "query", required: true, type: "string", description: "<pool id>:<owner address>." },
-      { name: "termMs", in: "query", required: true, type: "integer", description: "Cover term in ms." },
-      { name: "cap", in: "query", required: true, type: "string", description: "Cover cap in lovelace." },
-    ],
-    returns: "Always 501: Range Cover is phase 6 and not built.",
-    handler: async () => {
-      throw new BadRequest("not built: Range Cover (on-chain parametric cover) is phase 6", 501);
+    summary: "Quote on-chain parametric cover for a position",
+    params: COVER_PARAMS,
+    returns:
+      "The cover quote: bins and shares covered, entry amounts, cap, cover percentage, deductible, term end, the premium the contract requires (a model, not an actuarial rate), utilisation, and the validity window.",
+    handler: async (sdk, input) => coverQuote(sdk, input),
+  },
+  {
+    method: "POST",
+    path: "/build/cover",
+    summary: "Build an unsigned cover purchase for a position",
+    params: [],
+    body: asBody(COVER_PARAMS),
+    returns: "The cover quote and the unsigned transaction that locks the shares and pays the premium. The owner's wallet signs it.",
+    handler: async (sdk, input) => {
+      const q = await coverQuote(sdk, input);
+      if (!q.fillable) throw new BadRequest(q.failure ?? "the cover cannot be bought", 422);
+      return { quote: q, ...unsigned(await sdk.buildCoveredPosition(q, splitPositionId(str(input, "positionId"))[1])) };
     },
+  },
+  {
+    method: "GET",
+    path: "/cover/pool/{pair}",
+    summary: "The cover pool's solvency",
+    params: [PAIR],
+    returns: "Underwriter capital, reserved liabilities, available capacity, utilisation, the total cover cap and what can be withdrawn now.",
+    handler: (sdk, input) => sdk.getCoverPool(pair(input)),
   },
 ];
 

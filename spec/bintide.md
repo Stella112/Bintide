@@ -9,6 +9,9 @@ A summary for reviewers. The full design, with every rule and its reason, is [`d
 - **Pool creator**: spends a seed UTxO to create a pool and fixes its configuration for good.
 - **Settings authority**: the key that controls the contracts-library Settings instance; it can pause swaps, deposits and new bins, never withdrawals.
 - **Anyone**: can add a bin at an unused ladder index, paying its rent.
+- **Underwriter**: deposits ADA into a pool's cover pool for underwriter shares, and takes it out when it does not back active policies.
+- **Cover buyer**: locks a position's share tokens in a Range Cover policy (on-chain parametric cover, not insurance) and pays the premium.
+- **Feed key (TESTNET FIXTURE)**: signs the external prices cover settles at.
 
 ## Assets
 
@@ -22,6 +25,8 @@ All minted by `pool_policy(seed)`, whose policy id is the pool id:
 
 The demo pair's quote token, tUSD, is a **TESTNET FIXTURE** minted by this repository.
 
+Range Cover's assets are minted by `cover(seed, params)`: `#"43"` the cover-pool NFT, `#"55"` underwriter shares, and `#"50" ++ blake2b_224(tx id ++ be16(index))` one NFT per policy.
+
 ## Validators
 
 | Validator | Parameters | Role |
@@ -31,11 +36,16 @@ The demo pair's quote token, tUSD, is a **TESTNET FIXTURE** minted by this repos
 | `swap` (withdraw-0, publish) | `pool_id`, Settings policy and name | runs once per swap and checks every bin the swap spends; its publish handler accepts only its own registration |
 | `observation` (mint, spend) | `pool_id`, `seed`, `k_near`, `k_far`, `max_window_ms` | the pool's price observation (DESIGN §11): mints its NFT once, and accepts an update only when the new datum equals the time-weighted cumulative price, the active bin's price and the depth of every bin within `k_far`, read from reference inputs inside a validity window of at most `max_window_ms` |
 
+| `cover` (mint, spend) | `seed`; `CoverParams { pool_id, observation_hash, feed_key, max_price_age_ms, max_window_ms, max_total_cover, r0, kt, ku, kw, kd, divergence_bps, depth_floor, grace_ms }` | Range Cover (DESIGN §13): the cover pool and every policy, told apart by datum; prices come from a TESTNET FIXTURE signed feed through `price_source.read` |
+
 ## Datums
 
 - Pool state: `PoolState { config, active_index, bins, prev_input }`, where `bins` is a bitmap of the ladder indices that have a bin.
 - Bin: `Bin { index, price_num, total_shares, prev_input }`. Reserves are read from the value, never the datum.
 - Observation: `Observation { pool_id, last_update, last_price, cumulative, ask_near, ask_far, bid_near, bid_far }`.
+- Cover pool: `CoverPool { total_shares, reserved }`; capital is its lovelace less 2 ADA rent.
+- Policy: `Policy { owner, positions: [(index, shares)], entry_base, entry_quote, cap, cover_bps, deductible, term_end, premium, rule_version, state: Active | Held { since } }`.
+- Price feed (TESTNET FIXTURE): `PriceFeed { pair_id, base_price, quote_price, timestamp, signature }`, prices in lovelace per unit scaled by 10^12.
 
 ## Transactions
 
@@ -49,7 +59,12 @@ The demo pair's quote token, tUSD, is a **TESTNET FIXTURE** minted by this repos
 | Swap | the pool state and the bins crossed, with a 0-ADA withdrawal from `swap` | | each bin at the same price with new reserves; the pool state with the new active index |
 | Create observation | its seed (pool state and bins within `k_far` as reference inputs) | the observation NFT | the observation, `cumulative = 0` |
 | Update observation (anyone) | the observation (pool state and bins within `k_far` as reference inputs) | | the observation with the new reading |
+| Create cover pool | its seed | the cover-pool NFT | the cover pool, empty |
+| Underwriter deposit / withdraw | the cover pool | underwriter shares (+ / -) | the cover pool with more / less capital; a withdrawal leaves at least `reserved` |
+| Buy cover | the cover pool and the buyer's shares (pool state and covered bins as reference inputs) | one policy NFT | the cover pool with the premium and `reserved + cap`; the policy, locking the shares, its entry checked against the bins |
+| Settle (owner any time, anyone after the term) | the policy and the cover pool (pool state, covered bins, feed, observation as reference inputs) | burns the policy NFT | the cover pool less the payout, `reserved - cap`; the owner's output with the payout and the shares |
+| Hold | the policy (feed and observation as reference inputs) | | the policy as `Held { since }`, while the divergence or depth rule blocks settlement |
 
 ## Invariants
 
-See [`docs/INVARIANTS.md`](../docs/INVARIANTS.md) (pool P-1 to P-9, swaps S-1 to S-8, shares H-1 to H-7) and the test status in [`docs/SECURITY.md`](../docs/SECURITY.md).
+See [`docs/INVARIANTS.md`](../docs/INVARIANTS.md) (pool P-1 to P-9, swaps S-1 to S-8, shares H-1 to H-7, observation O-1 to O-6, cover V-1 to V-11 and C-1, C-2) and the test status in [`docs/SECURITY.md`](../docs/SECURITY.md).

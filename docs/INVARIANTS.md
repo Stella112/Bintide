@@ -75,7 +75,7 @@ Section references are to `docs/DESIGN.md`.
 | ID | Invariant | Enforced by | Planned test(s) |
 |---|---|---|---|
 | C-1 | `payout <= cap` and `payout <=` the formula result, rounded down. | `cover_math.payout` | `payout_no_loss`, `payout_loss_below_deductible`, `payout_loss_above_cap`, `payout_fees_exceed_loss`, `payout_rounding_one_unit` |
-| C-2 | `premium` is a pure integer function of range width, term, distance and utilisation, monotonic in each as stated in decision D-11. | `cover_math.premium` | `premium_monotonic_*`, `premium_rounding_up` |
+| C-2 | `premium` is a pure integer function of range width, term, distance and utilisation, monotonic in each as stated in decision D-11. | `cover_math.premium` | `premium_worked_example`, `premium_monotonic_*` (4), `premium_rounding_up`; off-chain mirror `cover.test.ts` |
 
 ## End-to-end (devnet)
 

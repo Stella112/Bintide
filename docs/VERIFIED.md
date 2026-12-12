@@ -118,3 +118,17 @@ Primary build environment: a Docker container (`ubuntu:24.04`, `--init`, 3 GB me
 | Claim | Source |
 |---|---|
 | `Transaction.validity_range` is a `ValidityRange = Interval`, with `lower_bound` and `upper_bound` of type `IntervalBound { bound_type, is_inclusive }`, and `IntervalBoundType` is `NegativeInfinity`, `Finite(Int)` or `PositiveInfinity` | `build/packages/aiken-lang-stdlib/lib/cardano/transaction.ak` lines 65, 81; `lib/aiken/interval.ak` lines 103 to 120 |
+
+## Phase 6: Range Cover
+
+| Claim | Source | Version |
+|---|---|---|
+| `verify_ed25519_signature(key: VerificationKey, msg: ByteArray, sig: Signature) -> Bool` | `on-chain/build/packages/aiken-lang-stdlib/lib/aiken/crypto.ak` line 130 | stdlib v4.0.0 |
+| `blake2b_224` and `blake2b_256` hash a ByteArray | same file, lines 68 and 82 | stdlib v4.0.0 |
+| `bytearray.from_int_big_endian(self, size)` left-pads to `size` bytes; `bytearray.concat` joins | `lib/aiken/primitive/bytearray.ak` lines 23 and 216 | stdlib v4.0.0 |
+| Node's `crypto.generateKeyPairSync("ed25519")` and `crypto.sign(null, data, key)` make Ed25519 signatures the on-chain check accepts | used by `src/fixture-feed.ts`; checked by the signed fixtures in `validators/cover.ak` tests and by devnet `e2e_cover_payout` | Node 22 (container) |
+| Mesh `guard.pubKey({ keyHash })` adds a required signer, visible to scripts as `extra_signatories` | `off-chain/node_modules/@meshsdk/transaction/dist/index.d.ts`, `GuardPart` and `GuardBuilders` (lines 1767 to 1780, 5864 to 5892) | @meshsdk/core 2.0.1 |
+| A redeemer function's context has `referenceInput(ref)`: the index among the sorted reference inputs | same file, lines 1430 to 1433 | @meshsdk/core 2.0.1 |
+| `conStr0`, `byteString`, `integer` build JSON-format Plutus data for `applyParamsToScript(..., "JSON")` | `@meshsdk/common/dist/index.d.ts` lines 723, 818, 824 | @meshsdk/core 2.0.1 |
+| `core.blake2b.hash(hex, bytes)` returns a blake2b digest as hex; it matches Aiken's `blake2b_224` for the policy NFT name | `@meshsdk/core-cst/dist/index.d.ts` line 248; run in the container; confirmed when devnet `e2e_cover_payout` settled the policy by that name | @meshsdk/core 2.0.1 |
+| Pyth on Cardano | **UNVERIFIED**: not read in this session; tier 1 uses the TESTNET FIXTURE feed (D-28) | |

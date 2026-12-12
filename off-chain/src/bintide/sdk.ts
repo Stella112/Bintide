@@ -4,7 +4,7 @@
 //   2. quote a swap, deposit, limit order quoteSwap, quoteDeposit, quoteLimitOrder
 //   3. build a transaction from a quote   buildSwap, buildDeposit, buildLimitOrder, buildWithdraw
 //   4. look up a position                 getPosition, getPositions, simulatePosition
-//   5. buy cover for a position           not built yet: Range Cover is phase 6
+//   5. buy cover for a position           quoteCover, buildCoveredPosition (on-chain parametric cover)
 //
 // Plus the depth and price views (getPoolDepth, getPrice) and the swap path
 // that recovers from stale state (executeSwap). Every build returns an
@@ -20,6 +20,8 @@ import { type ChainAccess, type SettingsRef } from "../contract.js";
 import { chainTime } from "../settings.js";
 import { bitIsSet, depositShares, ladderPrice, PRICE_SCALE, shareName, withdrawAmounts } from "./math.js";
 import { BinTideObservation, type Observation, type ObservationParams } from "./observation.js";
+import { BinTideCover, DEMO_COVER, type CoverParams, type CoverPoolView, type CoverQuote, type PolicyDatum } from "./cover.js";
+import { deserializeAddress } from "@meshsdk/core";
 import {
   amountOf,
   BinTidePool,
@@ -64,8 +66,34 @@ export type PoolRecord = {
   refScripts: { policy: OutRef; spend: OutRef; swap: OutRef };
   /** The pool's price observation, if one was created. */
   observation?: ObservationParams;
+  /** The pool's Range Cover, if deployed; it needs the observation. */
+  cover?: CoverRecord;
   /** Assets of this pool that are TESTNET FIXTUREs, by unit, with their label. */
   fixtures?: Record<string, string>;
+};
+
+/** A deployed cover pool. JSON-safe: parameters are decimal strings; unset ones take DEMO_COVER. */
+export type CoverRecord = {
+  seed: OutRef;
+  /** TESTNET FIXTURE: the price feed's Ed25519 public key (hex). */
+  feedKey: string;
+  /** Where the TESTNET FIXTURE feed publishes signed prices. */
+  feedAddress: string;
+  params?: Partial<Record<keyof typeof DEMO_COVER, string>>;
+};
+
+/** The cover status of one policy, as a position view shows it. */
+export type CoverStatus = {
+  policyName: string;
+  state: "active" | "held";
+  heldSince?: bigint;
+  cap: bigint;
+  coverBps: bigint;
+  deductible: bigint;
+  termEnd: bigint;
+  premium: bigint;
+  bins: number[];
+  expired: boolean;
 };
 
 export type BinTideOptions = {
@@ -197,6 +225,8 @@ export type PositionView = {
   /** Only with an entry: valueInQuote - holdValueInQuote. Fees are inside the redemption value. */
   vsHold?: bigint;
   observation?: { ageMs: number; stale: boolean };
+  /** The owner's Range Cover policies on this pool (their shares are locked in the cover script). */
+  cover?: CoverStatus[];
   /** One warning per condition; never a single safety score. */
   warnings: string[];
 };
@@ -233,7 +263,13 @@ export type ExecuteResult = {
 
 // ------------------------------------------------------------------ client
 
-type Entry = { record: PoolRecord; pool: BinTidePool; observation?: BinTideObservation };
+type Entry = { record: PoolRecord; pool: BinTidePool; observation?: BinTideObservation; cover?: BinTideCover };
+
+function coverParams(poolId: string, observationHash: string, r: CoverRecord): CoverParams {
+  const p = { ...DEMO_COVER } as Record<keyof typeof DEMO_COVER, bigint>;
+  for (const [k, v] of Object.entries(r.params ?? {})) p[k as keyof typeof DEMO_COVER] = BigInt(v as string);
+  return { poolId, observationHash, feedKey: r.feedKey, ...p };
+}
 
 /** The plan a quote was made from, kept out of the JSON view. */
 const plans = new WeakMap<SwapQuoteView, { state: PoolState; swap: SwapQuote }>();
@@ -252,7 +288,11 @@ export class BinTide {
     this.entries = options.pools.map((record) => {
       const pool = new BinTidePool(input, { seed: record.seed, settings: record.settings, refScripts: record.refScripts });
       const observation = record.observation ? new BinTideObservation(input, pool, record.observation) : undefined;
-      return { record, pool, observation };
+      const cover =
+        record.cover && observation
+          ? new BinTideCover(input, pool, observation, record.cover.seed, coverParams(pool.poolId, observation.script.hash, record.cover))
+          : undefined;
+      return { record, pool, observation, cover };
     });
     this.quoteTtlMs = options.quoteTtlMs ?? 120_000;
     this.staleAfterMs = options.staleAfterMs ?? 3_600_000;
@@ -682,6 +722,21 @@ export class BinTide {
     } else {
       view.warnings.push("no entry given: fees earned and hold value need the amounts deposited");
     }
+    if (e.cover) {
+      try {
+        const pkh = deserializeAddress(owner).pubKeyHash;
+        const now = BigInt(await chainTime(this.options.provider));
+        view.cover = (await e.cover.policies(pkh)).map((p) => coverStatus(p.name, p.datum, now));
+        for (const c of view.cover) {
+          if (c.state === "held") view.warnings.push(`cover ${c.policyName.slice(0, 10)}… is held: the external price and the pool disagree, or depth is low`);
+          if (c.expired) view.warnings.push(`cover ${c.policyName.slice(0, 10)}… has passed its term: anyone may settle it now`);
+        }
+        const cp = await e.cover.poolView();
+        if (cp.utilisationBps >= 8_000n) view.warnings.push(`cover pool near capacity: ${Number(cp.utilisationBps) / 100}% of capital reserved`);
+      } catch {
+        view.warnings.push("this pool's cover pool was not found on chain");
+      }
+    }
     if (e.observation) {
       try {
         const { datum } = await e.observation.fetch();
@@ -721,15 +776,73 @@ export class BinTide {
 
   // ---------------------------------------------------------- 5. cover
 
-  /** Range Cover is phase 6 and not built: this always throws. */
-  async quoteCover(_positionId: string, _termMs: number, _cap: bigint): Promise<never> {
-    throw new Error("not built: Range Cover (on-chain parametric cover) is phase 6");
+  private coverOf(e: Entry): BinTideCover {
+    if (!e.cover) throw new Error(`pool ${e.pool.poolId} has no Range Cover deployed`);
+    return e.cover;
+  }
+
+  /**
+   * Quote on-chain parametric cover for a position: every bin the owner holds,
+   * or `bins` only. The premium is the contract's MODEL, not an actuarial rate.
+   */
+  async quoteCover(
+    positionId: string,
+    termMs: number | bigint,
+    cap: bigint,
+    options: { coverBps?: bigint; deductible?: bigint; bins?: number[] } = {},
+  ): Promise<CoverQuote> {
+    const p = await this.getPosition(positionId);
+    const { e } = await this.resolve(p.poolId);
+    const held = p.bins.filter((b) => !options.bins || options.bins.includes(b.index));
+    if (held.length === 0) throw new Error("the position holds no shares to cover");
+    return this.coverOf(e).quoteCover({
+      ownerAddress: p.owner,
+      positions: held.map((b) => ({ index: b.index, shares: b.shares })),
+      cap,
+      termMs: BigInt(termMs),
+      coverBps: options.coverBps,
+      deductible: options.deductible,
+    });
+  }
+
+  /** Build the purchase from a cover quote: the shares are locked with the new policy (UNSIGNED). */
+  async buildCoveredPosition(quote: CoverQuote, payer?: Payer): Promise<BuiltTx> {
+    const { e } = await this.resolve(quote.poolId);
+    return (await this.coverOf(e).buy(quote, payer)).built;
+  }
+
+  /** The cover pool's solvency: capital, liabilities, utilisation, what can be withdrawn. */
+  async getCoverPool(target: Pair | string): Promise<CoverPoolView & { poolId: string; feedAddress: string }> {
+    const { e } = await this.resolve(target);
+    return { poolId: e.pool.poolId, feedAddress: e.record.cover!.feedAddress, ...(await this.coverOf(e).poolView()) };
+  }
+
+  /** The pool's Range Cover object, for the settle and hold builds. */
+  cover(poolId: string): BinTideCover {
+    const e = this.entries.find((x) => x.pool.poolId === poolId);
+    if (!e) throw new Error(`unknown pool ${poolId}`);
+    return this.coverOf(e);
   }
 
   /** The registry entry of a pool, as given. */
   record(poolId: string): PoolRecord | undefined {
     return this.entries.find((e) => e.pool.poolId === poolId)?.record;
   }
+}
+
+function coverStatus(name: string, d: PolicyDatum, now: bigint): CoverStatus {
+  return {
+    policyName: name,
+    state: d.state.kind,
+    ...(d.state.kind === "held" ? { heldSince: d.state.since } : {}),
+    cap: d.cap,
+    coverBps: d.coverBps,
+    deductible: d.deductible,
+    termEnd: d.termEnd,
+    premium: d.premium,
+    bins: d.positions.map((p) => p.index),
+    expired: now >= d.termEnd,
+  };
 }
 
 export function splitPositionId(id: string): [string, string] {

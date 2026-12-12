@@ -20,10 +20,10 @@ export function openapi() {
       responses: {
         "200": { description: r.returns, content: { "application/json": { schema: { type: "object" } } } },
         "400": { description: "The request is invalid.", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
-        ...(r.method === "POST" || r.path === "/cover/quote"
+        ...(r.method === "POST"
           ? {
-              [r.path === "/cover/quote" ? "501" : "422"]: {
-                description: r.path === "/cover/quote" ? "Not built." : "The quote cannot be filled; the error says why.",
+              "422": {
+                description: "The quote cannot be filled; the error says why.",
                 content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
               },
             }

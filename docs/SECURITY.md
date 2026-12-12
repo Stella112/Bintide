@@ -62,7 +62,19 @@ All tests are in `on-chain/validators/observation.ak`; the devnet path is `e2e_o
 
 | Risk | Status |
 |---|---|
-| Cover: locked shares, double backing, payout cap, stale or wrong-pair price, divergence hold, double claim, underwriter withdrawals, premium below formula, no veto | **Open:** phase 6, not built |
+| Locked shares cannot be withdrawn while a policy is active (V-2) | **Passing:** `locked_shares_cannot_be_withdrawn`, `settle_returns_shares_to_owner` |
+| The same shares cannot back two policies (V-3) | **Passing:** `same_shares_two_policies_rejected`, `two_policy_nfts_rejected`, `buy_without_cover_pool_cannot_mint` |
+| A payout never exceeds the cap or the formula (V-4) | **Passing:** `payout_above_formula_rejected`, `payout_above_cap_rejected`, `payout_exact_accepted`; devnet `e2e_cover_payout` (payout equals the formula written out in the test) |
+| A stale price is rejected even with a valid signature; a wrong-pair price is rejected (V-1) | **Passing:** `price_stale_rejected`, `price_bad_signature_rejected`, `price_wrong_pair_rejected`, `price_unbounded_interval_rejected` |
+| Divergence beyond tolerance, or depth below the floor, holds the payout (V-5) | **Passing:** `divergence_holds`, `diverged_settle_rejected`, `low_depth_holds`, `held_settles_when_clear`, `held_payout_before_grace_rejected`, `held_settles_after_grace` |
+| A policy cannot be claimed twice; an expired policy follows the stated rule (V-6) | **Passing:** `settle_twice_rejected`, `settle_after_term_by_anyone_pays_owner`, `settle_before_term_by_stranger_rejected` |
+| Underwriters cannot withdraw capital backing active policies (V-7) | **Passing:** `withdraw_reserved_capital_rejected`, `withdraw_free_capital_accepted` |
+| A premium below the formula, or cover beyond capacity, is rejected (V-8) | **Passing:** `premium_below_formula_rejected`, `cover_over_capacity_rejected` |
+| No underwriter or admin action, and no pause, blocks a valid payout (V-9) | **Passing:** `settle_needs_no_underwriter_signature`, `settle_while_paused_accepted` |
+| A buyer cannot inflate the entry (hold) value (V-11) | **Passing:** `entry_inflated_rejected` |
+| Underwriter shares only with matching capital, rounded down (V-10) | **Passing:** `underwriter_deposit_shares_rounded_down`, `underwriter_first_deposit_locks_shares`, `underwriter_mint_without_deposit_rejected` |
+| The observation the divergence rule reads may be old | **Known limit** (DESIGN §13.5): its age is not checked on chain; the SDK shows it |
+| Total cover capped per term | **Open** (D-34): capped per pair only |
 | Two competing swaps on one bin: exactly one lands, the SDK rebuilds the other | **Passing:** devnet `e2e_competing_swaps_rebuild`. The second transaction built on the old state is rejected by the ledger; `buildSwap` refuses the stale quote; `executeSwap` rebuilds it and it lands with the quoted output. |
 | Dust bins cannot stop a swap from being built within the limits, or the SDK says why | **Partly open.** Anyone can add an empty bin (paying its 2 ADA rent, kept by the bin for good), and a swap must step through every existing bin, so empty bins use up the 20-bin cap. A swap is never blocked: a long move takes several transactions, and the SDK quote reports `the swap needs more than 20 bins`. There is no test of this report yet. |
 

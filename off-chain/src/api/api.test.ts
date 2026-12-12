@@ -16,7 +16,7 @@ describe("HTTP API", () => {
 
   it("serves every endpoint the build prompt names", () => {
     const names = routes.map((r) => `${r.method} ${r.path}`);
-    for (const n of ["GET /pools", "GET /quote", "POST /build/swap", "POST /build/deposit", "POST /build/limit", "GET /price/{pair}", "GET /depth/{pair}", "GET /cover/quote", "GET /positions/{owner}"]) {
+    for (const n of ["GET /pools", "GET /quote", "POST /build/swap", "POST /build/deposit", "POST /build/limit", "GET /price/{pair}", "GET /depth/{pair}", "GET /cover/quote", "GET /positions/{owner}", "POST /build/cover"]) {
       expect(names).toContain(n);
     }
   });
@@ -26,7 +26,7 @@ describe("HTTP API", () => {
     expect(match("GET", "/nowhere")).toBeNull();
   });
 
-  it("answers bad requests with 4xx and the reason, and cover with 501", async () => {
+  it("answers bad requests with 4xx and the reason", async () => {
     // No provider is reached: each request fails validation first.
     const sdk = new BinTide({ provider: {} as never, network: "preprod", pools: [] });
     const server = createApiServer(sdk).listen(0);
@@ -39,7 +39,8 @@ describe("HTTP API", () => {
       const b = await fetch(`${base}/build/swap`, { method: "POST", body: "not json" });
       expect(b.status).toBe(400);
       const c = await fetch(`${base}/cover/quote?positionId=x&termMs=1&cap=1`);
-      expect(c.status).toBe(501);
+      expect(c.status).toBe(400);
+      expect((await c.json()).error).toMatch(/position id/);
       expect((await fetch(`${base}/nope`)).status).toBe(404);
       expect((await fetch(`${base}/openapi.json`)).status).toBe(200);
     } finally {

@@ -61,6 +61,19 @@ From `e2e_observation_updates` on the Yaci devnet, 2026-12-12 (a scratch run and
 
 The largest update uses about 50% of the devnet's memory limit (16,500,000) and 25% of its step limit, so `k_far = 10` fits with room to spare.
 
+## Range Cover (phase 6)
+
+From `e2e_cover_payout` on the Yaci devnet, 2026-12-12 (scratch run). The cover script (7,414 bytes) is attached in full to each transaction.
+
+| Transaction | Size (bytes) | Memory | Steps | Fee (lovelace) |
+|---|---|---|---|---|
+| Create cover pool | 8,234 | 87,960 | 33,769,318 | 529,852 |
+| Underwriter deposit | 8,332 | 239,353 | 77,837,994 | 546,076 |
+| Buy cover (1 bin) | 8,574 | 644,998 | 220,031,553 | 590,382 |
+| Settle (1 bin) | 8,468 | 935,204 | 368,917,628 | 613,198 |
+
+The payout in that run: hold 9,997,500, redeem 9,546,205, shortfall 441,295, deductible 10,000, at 80%: 353,036 lovelace, equal to the value the test computes from the chain's bin and the feed price.
+
 ## Devnet reliability (known issue)
 
 On the 1.5-CPU container used for the gates (on a 2-core VPS that also runs other services), the Yaci devnet has failed five times across phases 2 to 5 without any test assertion failing: the indexer (Yaci Store) stopped syncing (at block 7 twice, at block 10 once, at block 4 once), and the faucet returned "Topup failed" (HTTP 500), once leaving a test hung until its timeout, once failing four tests in setup. Since phase 5 the devnet tests retry a refused top-up (6 tries, 5 s apart); only the funding is retried. Each time, a clean restart (removing `~/.yaci-cli/local-clusters` and the store logs) and a rerun passed.

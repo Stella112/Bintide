@@ -4,12 +4,12 @@ Ideas and prompt items outside the current scope. Nothing here is built, and the
 
 ## Moved out of tier 1 by the scope cut (decision D-1)
 
-The price observation UTxO was on this list until the team moved it back into scope (decision D-18); the HTTP API, the OpenAPI file and the demo client followed in phase 5 (decision D-23).
+Range Cover moved back into scope in phase 6 (decision D-29). The price observation UTxO was on this list until the team moved it back into scope (decision D-18); the HTTP API, the OpenAPI file and the demo client followed in phase 5 (decision D-23).
 
 | Item | Prompt section | What building it would need |
 |---|---|---|
-| Range Cover contracts: policy lifecycle, locked shares, cover pool, underwriter shares, capacity and withdrawal limits | 3, 6 | Three validators plus the cover checklist in prompt section 9 |
-| PriceSource interface with Pyth on Cardano, freshness check, divergence check and the Held state | 6 | Verifying Pyth's Cardano library and its devnet or preprod behaviour (still UNVERIFIED), or a labelled TESTNET FIXTURE signed feed |
+| Pyth on Cardano as the PriceSource (Range Cover itself was built in phase 6, decision D-29, with a TESTNET FIXTURE feed) | 6 | Verifying Pyth's Cardano library and its devnet or preprod behaviour (still UNVERIFIED); then replacing `price_source.read` only |
+| Total cover capped per term as well as per pair (D-34) | 6 | A per-term bucket in the cover-pool datum and its tests |
 | Fees earned, hold value and time in range read from the chain's history, without the provider supplying the amounts deposited (decision D-26) | 7 | An indexer of each address's deposit and withdrawal transactions |
 | Second demo pair (two test tokens) | 3 | A second pool; only useful with the demo client |
 
@@ -26,3 +26,4 @@ The price observation UTxO was on this list until the team moved it back into sc
 
 - **Stateless swaps (decision D-3, option b):** drop the pool-state UTxO from swaps so that swaps on different bins do not contend, using reference inputs to prove no skipped liquidity.
 - **Two-way bins:** let the active bin quote both directions with a spread, like the order-book exploration's two-way swaps.
+- **Observation freshness for cover (DESIGN §13.5):** require the observation the divergence rule reads to be no older than a bound, so settling needs a recent update first.

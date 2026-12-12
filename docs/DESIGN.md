@@ -150,7 +150,7 @@ Two pure, integer-only functions in an Aiken library module, mirrored in the SDK
 - `payout(hold_value, redeem_value, deductible, cover_pct_bps, cap) = min(cap, cover_pct_bps * max(0, hold_value - redeem_value - deductible) / 10000)`, rounded down. Fees are inside `redeem_value`, so they reduce the shortfall.
 - `premium(range_width, term, distance, utilisation)`: an explicit integer **model**, not an actuarial rate. Its exact formula is proposed in decision D-11.
 
-No cover contract, cover pool, price source or Pyth integration is built in tier 1 (`PROPOSALS.md`). The UI must not suggest otherwise.
+Phase 6 (D-29) built the cover contract, cover pool and a TESTNET FIXTURE price source on these functions: see §13. Pyth is not integrated (D-28).
 
 ## 8. Credentials (who controls the stake credential)
 
@@ -227,7 +227,7 @@ At most `2 * k_far + 1 = 21` bins are referenced. Measured on the devnet (`MEASU
 | 2. Quote a swap, a deposit or a limit order | `quoteSwap` (exact-in or exact-out), `quoteDeposit`, `quoteLimitOrder` | `GET /quote` |
 | 3. Build a transaction from a quote | `buildSwap`, `buildDeposit`, `buildLimitOrder`, `buildAddBin`, `buildWithdraw` | `POST /build/swap`, `/build/deposit`, `/build/limit` |
 | 4. Look up a position | `getPosition(id)`, `getPositions(owner)`, `simulatePosition` | `GET /positions/{owner}` |
-| 5. Buy cover | `quoteCover`: not built (phase 6) | `GET /cover/quote`: 501 |
+| 5. Buy cover | `quoteCover(positionId, termMs, cap, options?)`, `buildCoveredPosition(quote)`, `getCoverPool(pair)`; the position view lists its cover | `GET /cover/quote`, `POST /build/cover`, `GET /cover/pool/{pair}` |
 | Depth and price signals | `getPoolDepth(pair, size?)`, `getPrice(pair)` | `GET /depth/{pair}`, `GET /price/{pair}` |
 
 Every build returns an unsigned transaction. A build's payer is a wallet or a plain address; the HTTP API takes an address and returns the transaction's CBOR for the client's wallet to sign. The server holds no keys.
@@ -310,4 +310,16 @@ Then, unless the divergence rule holds it: the payout goes to `owner`, the share
 | Settle | policy, cover pool | burns the policy NFT | pool state, covered bins, price feed, observation |
 | Hold | policy | | pool state, covered bins, price feed, observation |
 | Publish price (TESTNET FIXTURE) | the previous feed UTxO, if any | | |
+
+### 13.5 As built (phase 6; differences from the approved text above, logged as D-34)
+
+- **One validator, `cover`, not two.** The cover pool and every policy sit at one script address and are told apart by datum (`CoverPool` or `Policy`). Its mint handler mints the cover-pool NFT once (seed), and underwriter shares and policy NFTs only in a transaction that spends the cover pool, whose spend path fixes exactly what is minted. The rules in §13.2 and §13.3 are unchanged.
+- **No `term_cover` field.** Total cover is capped per cover pool, which is per pair (`reserved <= max_total_cover`), not per term. A per-term cap is not built.
+- **The capacity check counts the premium just paid:** `reserved <= capital + premium`.
+- **Hold is its own action.** A Settle that the divergence rule blocks fails; a separate Hold transaction (owner before the term, anyone after) moves the policy to `Held { since }`. A held policy settles once the condition clears or after `grace_ms`.
+- **Buy references no price feed**: the premium's inputs (width, distance, utilisation, term) need none. It references the pool state and the covered bins, from which the entry is computed (V-11).
+- **Depth is valued in lovelace** at the feed prices: `ask_far` in base plus `bid_far` in quote.
+- **Known limit:** the contract does not check the observation's age; the divergence rule reads its `last_price` as it is. The observation is updated permissionlessly, so a settler can update it first, and the SDK shows its age. A freshness bound on the observation is proposed in `PROPOSALS.md`.
+- **Policy NFT name:** `"50" ++ blake2b_224(tx id ++ be16(output index))` of the spent cover-pool UTxO.
+- **Script size:** 7,414 bytes, attached in full to each cover transaction (no reference script yet).
 

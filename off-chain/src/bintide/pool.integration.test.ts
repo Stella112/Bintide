@@ -24,6 +24,9 @@ import { BinTide, pairKey, StaleQuoteError, type PoolRecord } from "./sdk.js";
 import { createApiServer } from "../api/server.js";
 import { type AddressInfo } from "node:net";
 import { PredictionMarket } from "../../demo-client/market.js";
+import { chainTime } from "../settings.js";
+import { BinTideCover, DEMO_COVER } from "./cover.js";
+import { generateFeedKey, signFeed } from "../fixture-feed.js";
 
 // Devnet end-to-end test (INVARIANTS E-1): create a pool, add bins, deposit
 // (including one-sided limit orders), swap across three bins, and withdraw a
@@ -701,4 +704,143 @@ const DEMO_MAX_BINS = 20;
       server.close();
     }
   }, 900_000);
+
+  // INVARIANTS E-9 (e2e_cover_payout): buy cover on a position, move the price
+  // with a swap, settle at a TESTNET FIXTURE signed price, close the position.
+  // The payout is computed here from the chain's bin and the feed price with
+  // the formula written out, not with the SDK's functions.
+  it("e2e_cover_payout: buys cover, moves the price, settles at the formula's payout", async () => {
+    const { provider, network, wallet, address, submit, pool, settings, tusdPolicy, tusdName } = await setup();
+    const config: PoolConfig = {
+      base: ADA,
+      quote: { policy: tusdPolicy, name: tusdName },
+      basePriceNum: 400_000_000_000n,
+      stepBps: 50n,
+      feeBps: 30n,
+      minIndex: -200,
+      maxIndex: 200,
+      minFirstDeposit: 1_000_000n * 1_000_000_000_000n,
+      lockedShares: 1_000n,
+      maxBinsPerSwap: DEMO_MAX_BINS,
+      binRent: 2_000_000n,
+    };
+    const S = 1_000_000_000_000n;
+    await submit(await pool.createPool(config, 0));
+    for (const i of [-1, 0, 1, 2]) await submit(await pool.addBin(i));
+    for (const i of [0, 1, 2]) await submit(await pool.deposit(i, 10_000_000n, 0n));
+    await submit(await pool.deposit(-1, 0n, 4_000_000n));
+    const big = async () => (await provider.fetchAddressUTxOs(address)).find((u) => amountOf(u, "lovelace") > 1_000_000_000n)!;
+    const ref = (u: UTxO) => ({ txHash: u.input.txHash, outputIndex: u.input.outputIndex });
+    const log = (what: string, b: BuiltTx) =>
+      console.log(`[measure] ${what}: size=${b.tx.length / 2} bytes, mem=${b.exUnits.mem}, steps=${b.exUnits.steps}, fee=${b.fee}`);
+
+    const obsParams = { seed: ref(await big()), ...DEMO_OBSERVATION };
+    const obs = new BinTideObservation({ provider, network, wallet }, pool, obsParams);
+    await submit((await obs.create()).built);
+
+    // The cover pool, with a throwaway TESTNET FIXTURE feed key.
+    const feedKey = generateFeedKey();
+    const coverSeed = ref(await big());
+    const cover = new BinTideCover({ provider, network, wallet }, pool, obs, coverSeed, {
+      poolId: pool.poolId,
+      observationHash: obs.script.hash,
+      feedKey: feedKey.publicKeyHex,
+      ...DEMO_COVER,
+    });
+    const created = await cover.create();
+    log("cover pool create", created);
+    await submit(created);
+    const dep = await cover.underwriterDeposit(100_000_000n);
+    expect(dep.minted).toBe(100_000_000n - 1_000n);
+    log("underwriter deposit", dep.built);
+    await submit(dep.built);
+
+    // Buy cover on every share of bin 0 held: cap 2 ADA, 7 days, 80%, deductible 0.01 ADA.
+    const bin0 = async () => (await pool.bins()).find((b) => b.index === 0)!;
+    const shares = (await provider.fetchAddressUTxOs(address)).reduce((s, u) => s + amountOf(u, pool.poolId + shareName(0)), 0n);
+    const b0 = await bin0();
+    expect(shares).toBe(b0.totalShares - config.lockedShares);
+    // Through the SDK's public action 5: quote cover for the position, then build it.
+    const sdk = new BinTide({
+      provider,
+      network,
+      wallet,
+      pools: [
+        {
+          name: "ADA/tUSD",
+          seed: pool.deployment.seed,
+          settings: settings.ref,
+          refScripts: pool.deployment.refScripts!,
+          observation: obsParams,
+          cover: { seed: coverSeed, feedKey: feedKey.publicKeyHex, feedAddress: address },
+        },
+      ],
+    });
+    const positionId = `${pool.poolId}:${address}`;
+    expect(sdk.cover(pool.poolId).script.hash).toBe(cover.script.hash);
+    const q = await sdk.quoteCover(positionId, 7 * 86_400_000, 2_000_000n, { coverBps: 8_000n, deductible: 10_000n, bins: [0] });
+    expect(q.positions).toEqual([{ index: 0, shares }]);
+    // 100 + 5 * 7 days + (2 / 100 ADA = 200 bps) / 100 + 200 / 1 bin + 100 / (1 + 0) = 437 bps.
+    expect(q.rateBps).toBe(437n);
+    expect(q.premium).toBe((2_000_000n * 437n + 9_999n) / 10_000n);
+    expect(q.entry).toEqual({ base: (shares * b0.x) / b0.totalShares, quote: (shares * b0.y) / b0.totalShares });
+    const boughtTx = await sdk.buildCoveredPosition(q);
+    log("buy cover (1 bin)", boughtTx);
+    await submit(boughtTx);
+    const [policy] = await cover.policies();
+    expect(policy!.datum).toMatchObject({ owner: q.owner, positions: q.positions, entryBase: q.entry.base, cap: q.cap, premium: q.premium, state: { kind: "active" } });
+    const view = await sdk.getPosition(positionId);
+    expect(view.cover).toHaveLength(1);
+    expect(view.cover![0]).toMatchObject({ state: "active", cap: 2_000_000n, bins: [0], expired: false });
+    expect(await sdk.getCoverPool(pool.poolId)).toMatchObject({ reserved: 2_000_000n, capital: 100_000_000n + q.premium });
+    expect(amountOf(policy!.utxo, pool.poolId + shareName(0))).toBe(shares);
+    const afterBuy = await cover.poolView();
+    expect(afterBuy).toMatchObject({ capital: 100_000_000n + q.premium, reserved: 2_000_000n });
+
+    // Move the price: 10 tUSD buys ADA through bins 0..2; bin 0 is now all tUSD.
+    const { pool: state, quote } = await pool.quote(true, 10_000_000n);
+    expect(quote.newActive).toBe(2);
+    await submit(await pool.buildSwap(state, quote));
+    await submit((await obs.update()).built);
+    const o = (await obs.fetch()).datum;
+
+    // TESTNET FIXTURE price: ADA 4% dearer in tUSD than the pool's observed
+    // price (inside the 5% tolerance): 1 tUSD unit = S^2 / (1.04 * observed).
+    const external = (o.lastPrice * 104n) / 100n;
+    const quotePrice = (S * S) / external;
+    const feed = signFeed(feedKey, pool.poolId, S, quotePrice, BigInt(await chainTime(provider)));
+    const pubTx = await cover.publishFeed(feed, address);
+    await submit(pubTx);
+    const feedUtxo = (await provider.fetchAddressUTxOs(address)).find((u) => u.input.txHash === pubTx.txHash && u.output.plutusData)!;
+
+    // The payout, written out from the chain's bin and the feed price.
+    const b = await bin0();
+    const rx = (shares * b.x) / b.totalShares;
+    const ry = (shares * b.y) / b.totalShares;
+    const hold = (q.entry.base * S + q.entry.quote * quotePrice) / S;
+    const redeem = (rx * S + ry * quotePrice) / S;
+    const shortfall = hold - redeem - 10_000n;
+    expect(shortfall > 0n).toBe(true);
+    const expected = (8_000n * shortfall) / 10_000n < 2_000_000n ? (8_000n * shortfall) / 10_000n : 2_000_000n;
+    console.log(`[cover] hold=${hold} redeem=${redeem} shortfall=${shortfall} payout=${expected}`);
+
+    const before = await cover.fetchPool();
+    const settled = await cover.settle({ policy: policy!.utxo, feed: feedUtxo, ownerAddress: address });
+    expect(settled.quote.payout).toBe(expected);
+    expect(settled.quote.blocked).toBe(false);
+    log("settle cover (1 bin)", settled.built);
+    await submit(settled.built);
+    const after = await cover.fetchPool();
+    expect(after.capital).toBe(before.capital - expected);
+    expect(after.datum.reserved).toBe(0n);
+    expect(await cover.policies()).toEqual([]);
+    const sharesBack = (await provider.fetchAddressUTxOs(address)).reduce((s, u) => s + amountOf(u, pool.poolId + shareName(0)), 0n);
+    expect(sharesBack).toBe(shares);
+
+    // Close the position: the shares redeem exactly what the settlement valued.
+    await submit(await pool.withdraw(0, shares));
+    const closed = await bin0();
+    expect(closed.totalShares).toBe(config.lockedShares);
+    expect(b.y - closed.y).toBe(ry);
+  }, 1_200_000);
 });

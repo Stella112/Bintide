@@ -180,3 +180,9 @@ Each design decision or ambiguity, with the options, the recommendation, and its
 
 - **Decision:** `divergence_bps = 500` (5%), `depth_floor` = 10 ADA of value within `k_far` bins, `grace_ms` = 24 hours (1 hour in devnet tests). The external price and the pool's observation are compared as two separate signals; neither is treated as the sole price.
 
+## D-34 Range Cover as built differs from the approved text in five places (phase 6; needs the team's review)
+
+- **Context:** implementing DESIGN §13 showed simpler or tighter ways to meet the same invariants. None loosens a rule; one leaves part of the prompt's "capped per pair and per term" unbuilt.
+- **Changes:** (1) one `cover` validator instead of `cover_pool` and `cover_policy`; (2) `term_cover` dropped, so total cover is capped per pair, not per term; (3) the capacity check is `reserved <= capital + premium`; (4) Hold is a separate action instead of a blocked Settle; (5) the entry amounts are checked on chain at purchase (V-11, a tightening). Details in DESIGN §13.5.
+- **Options for (2):** keep the per-pair cap only (recommended for tier 1: the demo has one term length in practice); or add a per-term bucket to the cover-pool datum, which costs a datum change and more tests.
+- **Recommendation:** accept (1), (3), (4), (5); accept (2) as a stated gap in the README.
