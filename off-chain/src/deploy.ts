@@ -85,10 +85,21 @@ async function main() {
   console.log(
     `Deploying the BinTide demo to ${local ? `a local devnet (INDEXER_URL is set in ../.env)` : `${env.network} through Demeter`} from ${address} ...`,
   );
+  // D-40: STAKE_POOL_ID (bech32 or key hash) delegates the ADA/tUSD bins and
+  // the cover capital; `--stake-pool=auto` takes the first pool the indexer lists.
+  let stakePool = process.env.STAKE_POOL_ID || undefined;
+  if (process.argv.includes("--stake-pool=auto")) {
+    const listed = await (provider as unknown as { get(url: string): Promise<string[]> }).get("pools?count=1");
+    stakePool = listed[0];
+    if (!stakePool) throw new Error("the indexer lists no stake pool");
+    console.log(`Delegating to stake pool ${stakePool}.`);
+  }
   const { pools, deployment } = await deployDemo(
     { provider, network, wallet, address, submit, feedKey, graceMs: local ? 3_600_000n : 86_400_000n,
       // D-40: STAKE_POOL_ID (bech32 or key hash) delegates the ADA/tUSD bins.
-      stakePool: process.env.STAKE_POOL_ID || undefined,
+      stakePool,
+      // Fees, premiums and limits change only after this delay (10 minutes on preprod).
+      settingsDelayMs: local ? 0 : 600_000,
       log: (l) => console.log("  " + l) },
     target,
   );

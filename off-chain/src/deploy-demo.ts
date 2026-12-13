@@ -35,6 +35,8 @@ import { BinTideDao, daoToRecord, DEMO_DAO_THRESHOLDS, DEMO_FEED_REBATE, treasur
 import type { ProposalTimingConfig } from "@contracts-library/meshjs";
 
 export type DeployContext = {
+  /** How long a Settings change waits before it can be applied (ms; default 0). */
+  settingsDelayMs?: number;
   provider: ChainAccess;
   network: NetworkInput;
   wallet: TxWallet;
@@ -172,7 +174,7 @@ export async function deployDemo(ctx: DeployContext, networkName: string): Promi
   // which reads these Settings. Once the DAO exists, a Settings proposal sets
   // the fee (D-39, D-43).
   const protocolFeeBps = ctx.protocolFeeBps ?? 5n;
-  const launch = await launchSettings({ ...wb, applyDelay: 0, protocolFeeBps: 0n });
+  const launch = await launchSettings({ ...wb, applyDelay: ctx.settingsDelayMs ?? 0, protocolFeeBps: 0n });
   const launchTx = await ctx.submit(launch.built);
   const protocolSettings = new ProtocolSettings({ ...wb, deployment: launch.deployment });
   const settingsRef = protocolSettings.ref;
