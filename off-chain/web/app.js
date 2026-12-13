@@ -175,6 +175,10 @@ async function loadDepth() {
   $("#depth").innerHTML = bins
     .map((b) => `<div class="bar ${b.side}" title="bin ${b.index} · price ${fmtPrice(b.price)} · ${fmt(b.base)} ${esc(baseL())} · ${fmt(b.quote)} ${esc(quoteL())}"><div class="fill" style="height:${Math.max(2, (val(b) / max) * 140)}px"></div><div class="lbl">${b.index}</div></div>`)
     .join("");
+  // How much of the pool's liquidity sits in its largest bins.
+  $("#depth-largest").textContent = d.largestBins.length
+    ? "Largest bins: " + d.largestBins.map((b) => `bin ${b.index} holds ${(Number(b.shareBps) / 100).toFixed(1)}%`).join(", ")
+    : "";
   $("#depth-table tbody").innerHTML = bins
     .map((b) => `<tr><td>${b.index}</td><td>${fmtPrice(b.price)}</td><td>${fmt(b.base)} ${esc(baseL())}</td><td>${fmt(b.quote)} ${esc(quoteL())}</td><td>${b.side}</td></tr>`)
     .join("");
@@ -473,8 +477,20 @@ $("#checkout-form").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   try {
     const f = new FormData(ev.target);
-    if (state.pool.pair.base.policy !== "") throw new Error("checkout pays tUSD from ADA: choose the ADA/tUSD pool");
-    const amount = toUnits(f.get("amount")).toString();
+    const plain = (k) => String(f.get(k) ?? "").replace(/,/g, "").trim();
+    // A shop's naira price becomes tUSD at the rate typed, rounded up.
+    let units;
+    let shop = null;
+    if (plain("priceNgn")) {
+      const price = toUnits(plain("priceNgn"));
+      const rate = plain("ngnRate") ? toUnits(plain("ngnRate")) : 0n;
+      if (rate <= 0n) throw new Error("enter the naira rate you use for one tUSD");
+      units = (price * 1_000_000n + rate - 1n) / rate;
+      shop = `NGN ${Number(plain("priceNgn")).toLocaleString()} at NGN ${Number(plain("ngnRate")).toLocaleString()} per tUSD (your rate)`;
+    } else if (plain("amount")) units = toUnits(plain("amount"));
+    else throw new Error("enter an invoice in tUSD, or a price in naira");
+    const amount = units.toString();
+    const paying = baseL();
     const maxIn = f.get("maxIn") ? toUnits(f.get("maxIn")).toString() : undefined;
     const depthFloor = f.get("depthFloor") ? toUnits(f.get("depthFloor")).toString() : undefined;
     const q = await api(
@@ -485,18 +501,19 @@ $("#checkout-form").addEventListener("submit", async (ev) => {
     // The gateway's fee in naira on the same invoice (BinTide does not convert naira).
     const num = (k) => Number(String(f.get(k) ?? "").replace(/,/g, ""));
     let gateway = null;
-    if (f.get("gwNgn") && f.get("gwPct")) {
-      const ngn = num("gwNgn");
+    if ((f.get("gwNgn") || plain("priceNgn")) && f.get("gwPct")) {
+      const ngn = f.get("gwNgn") ? num("gwNgn") : num("priceNgn");
       let g = (ngn * num("gwPct")) / 100 + (f.get("gwWaive") && ngn < num("gwWaive") ? 0 : num("gwFlat") || 0);
       if (f.get("gwCap") && g > num("gwCap")) g = num("gwCap");
       gateway = `NGN ${g.toLocaleString(undefined, { maximumFractionDigits: 2 })} on NGN ${ngn.toLocaleString()}, settled next working day (T+1)`;
     }
     state.checkoutGateway = gateway;
     let html = `<dl class="kv">
-      <dt>Supplier receives</dt><dd>${fmt(q.amountOut)} ${esc(quoteL())} (exactly)</dd>
-      <dt>You pay</dt><dd>${fmt(q.amountIn)} ADA</dd>
-      <dt>Swap fee (stays in the bins)</dt><dd>${fmt(q.fee)} ADA</dd>
-      ${q.protocolFee != null ? `<dt>Protocol fee (to the treasury)</dt><dd>${fmt(q.protocolFee)} ADA, paid on top</dd>` : ""}
+      ${shop ? `<dt>Shop price</dt><dd>${esc(shop)}</dd>` : ""}
+      <dt>Recipient receives</dt><dd>${fmt(q.amountOut)} ${esc(quoteL())} (exactly)</dd>
+      <dt>You pay</dt><dd>${fmt(q.amountIn)} ${esc(paying)}</dd>
+      <dt>Swap fee (stays in the bins)</dt><dd>${fmt(q.fee)} ${esc(paying)}</dd>
+      ${q.protocolFee != null ? `<dt>Protocol fee (to the treasury)</dt><dd>${fmt(q.protocolFee)} ${esc(paying)}, paid on top</dd>` : ""}
       <dt>Bins used</dt><dd>${q.binsUsed}</dd>
       ${q.depth ? `<dt>Depth near the price</dt><dd>${fmt(q.depth.near)} ${esc(quoteL())} (floor ${fmt(q.depth.floor)}; feed updated ${Math.round(q.depth.ageMs / 60000)} min ago)</dd>` : ""}
       <dt>Network fee</dt><dd>shown after the build</dd>
@@ -517,9 +534,9 @@ $("#checkout-form").addEventListener("submit", async (ev) => {
           $("#receipt").innerHTML = `<div class="card"><h3>Receipt</h3><dl class="kv">
             <dt>Paid to</dt><dd class="mono">${esc(f.get("recipient"))}</dd>
             <dt>Amount</dt><dd>${fmt(built.quote.amountOut)} ${esc(quoteL())} <span class="badge">TESTNET FIXTURE</span></dd>
-            <dt>Cost</dt><dd>${fmt(built.quote.amountIn)} ADA, of which swap fee ${fmt(built.quote.fee)} ADA</dd>
+            <dt>Cost</dt><dd>${fmt(built.quote.amountIn)} ${esc(paying)}, of which swap fee ${fmt(built.quote.fee)} ${esc(paying)}</dd>
             <dt>Network fee</dt><dd>${fmt(built.fee)} ADA, plus the minimum ADA the supplier's token output carries</dd>
-            <dt>Full cost on chain</dt><dd>${fmt(BigInt(built.quote.amountIn) + BigInt(built.quote.protocolFee ?? 0) + BigInt(built.fee))} ADA for ${fmt(built.quote.amountOut)} ${esc(quoteL())} (swap, swap fee, protocol fee and network fee)</dd>
+            <dt>Full cost on chain</dt><dd>${fmt(BigInt(built.quote.amountIn) + BigInt(built.quote.protocolFee ?? 0))} ${esc(paying)} (swap, swap fee and protocol fee) plus ${fmt(built.fee)} ADA network fee, for ${fmt(built.quote.amountOut)} ${esc(quoteL())}</dd>
             ${state.checkoutGateway != null ? `<dt>Card gateway (Paystack NG list price)</dt><dd>${esc(state.checkoutGateway)}</dd>` : ""}
             <dt>Off-ramp to naira</dt><dd>not measured (outside this build)</dd>
             <dt>Transaction</dt><dd class="mono">${esc(txHash)}</dd>

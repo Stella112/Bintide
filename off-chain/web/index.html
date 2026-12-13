@@ -66,6 +66,7 @@
       <p class="note">These are separate signals. The pool's own price is evidence about this pool only, not a universal oracle; the external price is a signed TESTNET FIXTURE feed.</p>
       <h2>Liquidity by bin</h2>
       <div id="depth" class="depth"></div>
+      <p id="depth-largest" class="note"></p>
       <div class="legend"><span class="sw ask"></span> base offered (asks) <span class="sw bid"></span> quote offered (bids) <span class="sw active"></span> active bin</div>
       <table id="depth-table"><thead><tr><th>Bin</th><th>Price</th><th>Base</th><th>Quote</th><th>Side</th></tr></thead><tbody></tbody></table>
       <h2>Live</h2>
@@ -153,11 +154,13 @@
 
     <!-- Checkout: pay an exact amount to a supplier -->
     <section id="tab-checkout" class="tab">
-      <h2>Pay an invoice in tUSD</h2>
-      <p class="note">Enter the invoice amount and the supplier's address. One transaction swaps your ADA through the bins and pays the supplier exactly that amount; you sign once. tUSD is a <strong>TESTNET FIXTURE</strong>: this shows the swap, the limit and the receipt, not a real dollar payment. Converting to and from naira is outside this build, and its cost is not measured.</p>
+      <h2>Pay an invoice or a shop price in tUSD</h2>
+      <p class="note">An importer enters the invoice amount in tUSD; a shop enters its price in naira and the rate it uses. The customer pays in the base token of the chosen pool (ADA, or tYES on the second pool). One transaction swaps through the bins and pays the recipient exactly that amount of tUSD; you sign once. The naira rate is the one you type: no price service supplies it. tUSD is a <strong>TESTNET FIXTURE</strong>: this shows the swap, the limit and the receipt, not a real dollar payment. Converting to and from naira is outside this build, and its cost is not measured.</p>
       <form id="checkout-form" class="form">
-        <label>Invoice (tUSD) <input name="amount" required inputmode="decimal" placeholder="4200"></label>
-        <label>Pay at most (ADA) <input name="maxIn" inputmode="decimal" placeholder="optional"></label>
+        <label>Invoice (tUSD) <input name="amount" inputmode="decimal" placeholder="4200"></label>
+        <label>or shop price (NGN) <input name="priceNgn" inputmode="decimal" placeholder="e.g. 15,000"></label>
+        <label>Naira per tUSD (your rate) <input name="ngnRate" inputmode="decimal" placeholder="needed for a naira price"></label>
+        <label>Pay at most (the paying token) <input name="maxIn" inputmode="decimal" placeholder="optional"></label>
         <label>Depth floor (tUSD near the price) <input name="depthFloor" inputmode="decimal" placeholder="default: 2 × invoice"></label>
         <fieldset class="gateway"><legend>Compare with a card gateway: Paystack Nigeria local cards, list price from paystack.com/pricing, read 13 Dec 2026</legend>
           <label>Same invoice in naira <input name="gwNgn" inputmode="decimal" placeholder="e.g. 6,500,000"></label>
@@ -166,7 +169,7 @@
           <label>Flat fee waived below (NGN) <input name="gwWaive" inputmode="decimal" value="2500"></label>
           <label>Cap (NGN) <input name="gwCap" inputmode="decimal" value="2000"></label>
         </fieldset>
-        <label>Supplier address <input name="recipient" required placeholder="addr_test1…" size="40"></label>
+        <label>Supplier or shop address <input name="recipient" required placeholder="addr_test1…" size="40"></label>
         <button type="submit">Quote</button>
       </form>
       <div id="checkout-quote" class="quote"></div>

@@ -1566,4 +1566,50 @@ const DEMO_MAX_BINS = 20;
     expect(await dao.proposals()).toHaveLength(0);
     console.log(`[dao] treasury ${dao.treasuryAddress}: ${before.lovelace} -> ${after.lovelace} lovelace; steps ${steps.join(", ")}`);
   }, 1_800_000);
+
+  it("e2e_discovery_and_depth_floor: pools are found from their beacons; a checkout below the floor is refused on chain", async () => {
+    const provider = new YaciProvider(indexerUrl, adminUrl);
+    const words = MeshWallet.brew() as string[];
+    const wallet = new MeshWallet({ networkId: 0, fetcher: provider, submitter: provider, key: { type: "mnemonic", words } });
+    await wallet.init();
+    const address = await wallet.getChangeAddress();
+    for (const ada of ["10", "10000", "10000"]) await topup(provider, address, ada);
+    await poll(() => provider.fetchAddressUTxOs(address), (u) => u.length >= 3, FUNDING_WAIT_S);
+    const network = await resolveNetwork(
+      { network: "preprod", networkId: 0, provider: { kind: "yaci", url: indexerUrl, adminUrl }, mnemonic: words },
+      provider,
+    );
+    const submit = async (b: BuiltTx) => {
+      await b.sign({ signers: [wallet] });
+      await b.submit().catch((e) => {
+        console.log("[ledger]", inspect(e, { depth: 8 }));
+        throw e;
+      });
+      await waitForTx(provider, b.txHash, address);
+      return b.txHash;
+    };
+    const { pools } = await deployDemo(
+      { provider, network, wallet, address, submit, feedKey: generateFeedKey(), graceMs: 3_600_000n },
+      "devnet",
+    );
+    const registry = new BinTide({ provider, network, wallet, pools });
+    const ada = (await registry.discoverPools()).find((p) => p.name === "ADA/tUSD")!;
+
+    // D-50: no registry at all; only the Settings instance and the epoch clock are trusted.
+    const sdk = new BinTide({ provider, network, wallet, pools: [], discovery: { settings: pools[0]!.settings, epoch: pools[0]!.epoch } });
+    const found = await sdk.discoverPools(ada.pair);
+    expect(found.map((p) => p.poolId)).toEqual([ada.poolId]);
+    expect((await sdk.getPoolDepth(ada.pair)).largestBins.length).toBeGreaterThan(0);
+    expect(await sdk.discoverPools({ base: ada.pair.quote, quote: ada.pair.base })).toHaveLength(1);
+
+    // D-51: the checkout goes through the depth guard ...
+    const quote = await registry.quoteCheckout(ada.pair, "quote", 1_000_000n);
+    expect(quote.failure).toBeUndefined();
+    await submit(await registry.buildCheckout(quote, address, address));
+    // ... and with a floor the observation does not meet, the ledger's scripts refuse it.
+    const again = await registry.quoteCheckout(ada.pair, "quote", 1_000_000n);
+    const refused = { ...again, depth: { ...again.depth!, floor: again.depth!.near + 1n } };
+    await expect(registry.buildCheckout(refused, address, address).then(submit)).rejects.toThrow();
+    console.log(`[discovery] found ${found[0]!.poolId} from its beacon; floor ${again.depth!.near + 1n} refused`);
+  }, 1_800_000);
 });
