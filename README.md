@@ -40,7 +40,19 @@ The root `.env` holds connection variables only (no secrets); `off-chain/.env.ex
 
 ## Business model
 
-A protocol fee (5 bps in the demo, at most 1% by contract) on every swap's input goes to the DAO treasury; Range Cover premiums go to underwriters, who take the risk. The pitch, with possible profitability, is to follow as the hackathon rules allow.
+BinTide earns nothing today: it runs on a test network with test tokens. The design's one source of protocol revenue is a fee on every swap's input, paid to a treasury that only a DAO vote can spend. It is 5 basis points (0.05%) in the demo, capped at 1% by contract, on top of the pool's own fee (0.30% in the demo), which goes to liquidity providers.
+
+Arithmetic at 0.05%, not a forecast:
+
+| Daily swap volume | To the treasury per year |
+|---|---|
+| $100,000 | about $18,000 |
+| $1,000,000 | about $183,000 |
+| $10,000,000 | about $1.8 million |
+
+Range Cover premiums go to the underwriters who put up the capital and carry the risk, not to the treasury.
+
+What is not solved: no real governance token is designed (tGOV is a TESTNET FIXTURE), so how the team is funded would be for the DAO to decide; and the fee needs volume, which needs liquidity first. The intended routes, launch tokens and merchant checkout, have no users yet. A treasury share of cover premiums is a possible addition and is not built.
 
 ## Not done, and limits
 
