@@ -35,6 +35,8 @@ if ! command -v yaci-devkit >/dev/null 2>&1; then
 fi
 
 DEVNET_PID=""
+WATCHDOG_PID=""
+WATCHDOG_PIDFILE="$HOME/.yaci-cli/indexer-watchdog-store.pid"
 
 # Is any of these PIDs (or `-PGID` process groups) still alive?
 any_alive() {
@@ -101,6 +103,13 @@ teardown() {
     tail -n 80 "$LOG" 2>/dev/null || true
   fi
   echo "Tearing down the ephemeral devnet ..."
+  # The indexer watchdog, and any Yaci Store it restarted (outside the devnet's
+  # process tree).
+  [ -n "$WATCHDOG_PID" ] && kill "$WATCHDOG_PID" 2>/dev/null || true
+  if [ -f "$WATCHDOG_PIDFILE" ]; then
+    kill "$(cat "$WATCHDOG_PIDFILE")" 2>/dev/null || true
+    rm -f "$WATCHDOG_PIDFILE"
+  fi
   stop_devnet
   exit "$status"
 }
@@ -180,6 +189,12 @@ const probe = async () => {
 };
 probe();
 " || { echo "✗ Devnet did not become ready."; exit 1; }
+
+# Yaci Store sometimes stops following the node after an epoch boundary; the
+# watchdog restarts it (docs/MEASUREMENTS.md, "Devnet reliability").
+rm -f "$WATCHDOG_PIDFILE"
+node scripts/indexer-watchdog.mjs "$WATCHDOG_PIDFILE" &
+WATCHDOG_PID=$!
 
 # Devnet is up. Point the test at it explicitly (overrides ../.env) and run the
 # standalone smoke test.

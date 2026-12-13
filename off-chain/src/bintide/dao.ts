@@ -30,6 +30,7 @@ import {
   deserializeDatum,
   integer,
   output,
+  type PartEntry,
   type PlutusScript,
   pubKeyAddress,
   resolveScriptHash,
@@ -39,6 +40,7 @@ import {
   toMeshUtxo,
   TxBuilder,
   type UTxO,
+  validity,
 } from "@meshsdk/core";
 import {
   acceptDraftParts,
@@ -247,6 +249,23 @@ export type ProposalView = {
   recognised: boolean;
 };
 
+/**
+ * The library sets some upper bounds at a stage's end. The ledger refuses a
+ * script transaction whose upper bound lies past its safe time horizon
+ * (`TimeTranslationPastHorizon`, seen on the devnet), so cap it at `cap`: the
+ * validators only need it at or before the stage's end.
+ */
+function capUntil(parts: PartEntry[], cap: number): PartEntry[] {
+  return parts.map((p) => {
+    if (Array.isArray(p)) return capUntil(p, cap);
+    const v = p as { kind?: string; from?: number; until?: number };
+    if (v && v.kind === "validity" && v.until !== undefined && v.until > cap) {
+      return validity({ ...(v.from !== undefined ? { from: v.from } : {}), until: cap });
+    }
+    return p;
+  });
+}
+
 const ref = (u: UTxO): OutRef => ({ txHash: u.input.txHash, outputIndex: u.input.outputIndex });
 
 export class BinTideDao {
@@ -301,6 +320,9 @@ export class BinTideDao {
         },
         applyAuth: { kind: "key", hash: authKeyHash },
         networkId,
+        // The DAO settings datum (three hashes and eight numbers) needs more
+        // than the library's 1.5 ADA default: 1,659,350 lovelace on the devnet.
+        minUtxoLovelace: 2_000_000n,
       }),
       // T-4: the "keep" effect's reward account, once per DAO.
       certificate.stakeRegistration({
@@ -475,8 +497,9 @@ export class BinTideDao {
   /** Draft to Voting (the proposer's stake already meets `accept`). */
   async accept(proposalId: string, payer: string): Promise<BuiltTx> {
     const p = await this.proposal(proposalId);
+    const cap = slotStart(this.builder, (await chainTime(this.input.provider)) + 60_000);
     return this.builder.build(
-      acceptDraftParts({ script: this.scripts.proposal, proposalUtxo: p.utxo, datum: p.datum, continuationDatum: { ...p.datum, status: { kind: "Voting" } } }),
+      capUntil(acceptDraftParts({ script: this.scripts.proposal, proposalUtxo: p.utxo, datum: p.datum, continuationDatum: { ...p.datum, status: { kind: "Voting" } } }), cap),
       { payer },
     );
   }
@@ -484,10 +507,11 @@ export class BinTideDao {
   /** Vote `option` with a whole position (its owner signs). */
   async vote(position: StakePosition, proposalId: string, option: number, payer: string): Promise<BuiltTx> {
     const p = await this.proposal(proposalId);
-    const validFrom = slotStart(this.builder, (await chainTime(this.input.provider)) - 60_000);
+    const now = await chainTime(this.input.provider);
+    const validFrom = slotStart(this.builder, now - 60_000);
     const unlock = p.votingEnd;
     return this.builder.build(
-      voteParts({
+      capUntil(voteParts({
         voteScript: this.scripts.vote,
         stakeScript: this.scripts.stake,
         stakeUtxo: position.utxo,
@@ -501,7 +525,7 @@ export class BinTideDao {
         voteDatum: { stakeOwner: position.datum.owner, proposal: proposalId, votedOption: option, stake: position.stake },
         validFrom,
         networkId: this.networkId,
-      }),
+      }), slotStart(this.builder, now + 60_000)),
       { payer },
     );
   }
@@ -532,8 +556,9 @@ export class BinTideDao {
     if (!votes.length) throw new Error("no votes to tally");
     const counted = [...p.datum.status.votes];
     for (const v of votes) counted[v.d.votedOption] = (counted[v.d.votedOption] ?? 0n) + v.d.stake;
+    const cap = slotStart(this.builder, (await chainTime(this.input.provider)) + 60_000);
     return this.builder.build(
-      tallyParts({
+      capUntil(tallyParts({
         script: this.scripts.proposal,
         proposalUtxo: p.utxo,
         settingsUtxo: await this.settingsUtxo(),
@@ -547,7 +572,7 @@ export class BinTideDao {
             this.networkId,
           ),
         })),
-      }),
+      }), cap),
       { payer },
     );
   }

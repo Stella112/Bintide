@@ -44,7 +44,7 @@ A protocol fee (5 bps in the demo, at most 1% by contract) on every swap's input
 
 - Pyth on Cardano was not verified in this session; cover uses a signed TESTNET FIXTURE price feed behind the same interface (D-28), replaceable without changing the cover logic.
 - Open security items are listed in [`docs/SECURITY.md`](docs/SECURITY.md): a very large number of bins above the price could make a reward sweep too big for one transaction; a DAO vote approves a script hash, so holders must check unrecognised options (the SDK flags them); dust bins use up the per-swap bin cap (a swap is never blocked, only split).
-- Whether a Conway script stake credential must delegate its vote before withdrawing rewards is UNVERIFIED ([`docs/VERIFIED.md`](docs/VERIFIED.md)).
+- Whether a Conway script stake credential must delegate its vote before withdrawing rewards is UNVERIFIED on preprod; on the devnet it withdrew without one ([`docs/VERIFIED.md`](docs/VERIFIED.md)).
 - The Yaci devnet on the 1.5-CPU test container has stalled during long full runs ([`docs/MEASUREMENTS.md`](docs/MEASUREMENTS.md), "Devnet reliability").
 
 ## Pre-existing components

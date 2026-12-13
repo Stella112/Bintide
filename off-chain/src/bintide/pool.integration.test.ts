@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
+import { inspect } from "node:util";
 
 import { config as loadDotenv } from "dotenv";
 import {
@@ -1273,8 +1274,12 @@ const DEMO_MAX_BINS = 20;
       provider,
     );
     const submit = async (b: BuiltTx) => {
-      await b.sign();
-      await b.submit();
+      // Builds paid "from an address" carry no signer: name the wallet.
+      await b.sign({ signers: [wallet] });
+      await b.submit().catch((e) => {
+        console.log("[ledger]", inspect(e, { depth: 8 }));
+        throw e;
+      });
       await waitForTx(provider, b.txHash, address);
       return b.txHash;
     };
@@ -1290,10 +1295,7 @@ const DEMO_MAX_BINS = 20;
     const held = async (i: number) => (await provider.fetchAddressUTxOs(address)).reduce((a, u) => a + amountOf(u, shareUnit(i)), 0n);
     const before = { 1: await held(1), 2: await held(2) };
     const minted: { index: number; shares: bigint }[] = [];
-    for (const step of await launch.buildLadder(plan, address)) {
-      await submit(step.built);
-      minted.push({ index: step.index, shares: step.shares });
-    }
+    for (const step of await launch.placeLadder(plan, address, submit)) minted.push({ index: step.index, shares: step.shares });
     expect(await held(1)).toBe(before[1] + minted[0]!.shares);
 
     const start = await chainTime(provider);
@@ -1330,8 +1332,12 @@ const DEMO_MAX_BINS = 20;
       provider,
     );
     const submit = async (b: BuiltTx) => {
-      await b.sign();
-      await b.submit();
+      // Builds paid "from an address" carry no signer: name the wallet.
+      await b.sign({ signers: [wallet] });
+      await b.submit().catch((e) => {
+        console.log("[ledger]", inspect(e, { depth: 8 }));
+        throw e;
+      });
       await waitForTx(provider, b.txHash, address);
       return b.txHash;
     };

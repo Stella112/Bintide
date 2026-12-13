@@ -52,13 +52,21 @@ export class Launch {
     return { ladder, total: each * BigInt(indices.length), raises };
   }
 
-  /** One deposit per bin of the ladder (each its own transaction), from `team`. */
-  async buildLadder(plan: LaunchPlan, team: string): Promise<{ index: number; shares: bigint; built: BuiltTx }[]> {
+  /**
+   * One deposit per bin of the ladder, from `team`. Each is built only after
+   * the previous one is on chain (`submit` signs, submits and waits), since
+   * every deposit spends the team's UTxOs.
+   */
+  async placeLadder(
+    plan: LaunchPlan,
+    team: string,
+    submit: (built: BuiltTx) => Promise<string>,
+  ): Promise<{ index: number; shares: bigint; txHash: string }[]> {
     const out = [];
     for (const l of plan.ladder) {
       const q = await this.sdk.quoteDeposit(this.pair, l.index, l.amount, 0n);
       if (!q.fillable) throw new Error(`bin ${l.index}: ${q.failure}`);
-      out.push({ index: l.index, shares: q.shares, built: await this.sdk.buildDeposit(q, team) });
+      out.push({ index: l.index, shares: q.shares, txHash: await submit(await this.sdk.buildDeposit(q, team)) });
     }
     return out;
   }
