@@ -4,6 +4,8 @@ A Cardano liquidity pool where every price level (bin) is its own UTxO, with on-
 
 **Team:** Stellamaris (solo entry).
 
+**Overview page:** https://bintide.vercel.app (static, from [`site/`](site/index.html); the app itself is started with `just frontend`).
+
 Nothing here is audited. Range Cover is on-chain parametric cover: not insurance. Every test token and the price feed are **TESTNET FIXTURE**s, labelled in code, docs and on screen.
 
 ## What it does
