@@ -27,6 +27,19 @@ async function readBody(req: IncomingMessage): Promise<Record<string, string>> {
   return Object.fromEntries(Object.entries(parsed).map(([k, v]) => [k, String(v)]));
 }
 
+/**
+ * Takes secrets out of anything sent to a client. Demeter's key is part of the
+ * hostname, so a provider error that quotes the URL would otherwise reveal it.
+ */
+export function redact(text: string, secrets: (string | undefined)[] = [process.env.DEMETER_API_KEY, process.env.PYTH_TOKEN]): string {
+  let out = text.replace(/[A-Za-z0-9_-]+(\.cardano-[a-z]+\.blockfrost-m1\.demeter\.run)/g, "***$1");
+  for (const secret of secrets) {
+    const value = secret?.trim();
+    if (value && value.length >= 8) out = out.split(value).join("***");
+  }
+  return out;
+}
+
 /** The frontend's files (off-chain/web), served as they are: no build step. */
 export const WEB_DIR = fileURLToPath(new URL("../../web", import.meta.url));
 const WEB_FILES: Record<string, [string, string]> = {
@@ -47,7 +60,7 @@ export function createApiServer(sdk: BinTide, options: { webDir?: string | null;
         "access-control-allow-headers": "content-type",
         "access-control-allow-methods": "GET, POST, DELETE, OPTIONS",
       });
-      res.end(toJson(body));
+      res.end(redact(toJson(body)));
     };
     try {
       if (req.method === "OPTIONS") return send(204, {});
