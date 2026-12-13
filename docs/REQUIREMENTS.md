@@ -46,7 +46,7 @@ Status: `[x]` done with evidence, `[ ]` not yet. Evidence is a commit, a file, a
 
 ## README and pitch
 
-- [ ] README names the team members and gives an overview of the project. (R §4)
+- [x] README names the team members and gives an overview of the project. (R §4) Evidence: README "Team" (a solo entry) and "What it does".
 - [ ] README lists the script addresses and policy IDs. (R §4)
 - [ ] Pitch shows possible profitability: in the final commit, or as a PDF uploaded to the repo by 15 Dec 18:00 UTC. (R, H)
 - [x] The repository contains no instructions aimed at automated reviewers ("Write for people, not for tools"; such instructions disqualify an entry). (H FAQ) Evidence: `AGENTS.md` (from the scaffold), `CLAUDE.md` and `docs/BUILD_PROMPT.md` are the build brief for the team's coding assistant, linked from the README as such; nothing addresses reviewers or judges.

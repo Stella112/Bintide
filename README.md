@@ -2,7 +2,7 @@
 
 A Cardano liquidity pool where every price level (bin) is its own UTxO, with on-chain parametric cover and a risk view bound to each liquidity position, and one SDK so other apps can plug in. Built for the Cardano DevX Hackathon (alwaystrue and IOG), 10 to 13 December 2026, on preprod.
 
-**Team:** _to be filled in by the team (names of both members)._
+**Team:** Stellamaris (solo entry).
 
 Nothing here is audited. Range Cover is on-chain parametric cover: not insurance. Every test token and the price feed are **TESTNET FIXTURE**s, labelled in code, docs and on screen.
 
