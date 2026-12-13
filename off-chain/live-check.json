@@ -1,0 +1,231 @@
+{
+  "base": "https://bintide-app.vercel.app",
+  "at": "2026-12-13T15:50:28.098Z",
+  "tools": 25,
+  "results": [
+    {
+      "feature": "Discover pools",
+      "request": "GET /pools",
+      "status": 200,
+      "ok": true,
+      "note": ""
+    },
+    {
+      "feature": "Pool price signals",
+      "request": "GET /price/lovelace-cd9f3fbbe84e79743ed815e0c3efad9b7ae1b335b7f8819302e5191474555344",
+      "status": 200,
+      "ok": true,
+      "note": ""
+    },
+    {
+      "feature": "Depth by bin",
+      "request": "GET /depth/lovelace-cd9f3fbbe84e79743ed815e0c3efad9b7ae1b335b7f8819302e5191474555344",
+      "status": 200,
+      "ok": true,
+      "note": ""
+    },
+    {
+      "feature": "Swap quote (exact in)",
+      "request": "GET /quote",
+      "status": 200,
+      "ok": true,
+      "note": ""
+    },
+    {
+      "feature": "Swap quote (exact out)",
+      "request": "GET /quote",
+      "status": 200,
+      "ok": true,
+      "note": ""
+    },
+    {
+      "feature": "Deposit quote",
+      "request": "GET /quote",
+      "status": 200,
+      "ok": true,
+      "note": ""
+    },
+    {
+      "feature": "Limit order quote",
+      "request": "GET /quote",
+      "status": 200,
+      "ok": true,
+      "note": ""
+    },
+    {
+      "feature": "Flat-pool comparison",
+      "request": "GET /compare",
+      "status": 200,
+      "ok": true,
+      "note": ""
+    },
+    {
+      "feature": "Swap statistics",
+      "request": "GET /stats/lovelace-cd9f3fbbe84e79743ed815e0c3efad9b7ae1b335b7f8819302e5191474555344",
+      "status": 200,
+      "ok": true,
+      "note": ""
+    },
+    {
+      "feature": "Build swap",
+      "request": "POST /build/swap",
+      "status": 200,
+      "ok": true,
+      "note": ""
+    },
+    {
+      "feature": "Build deposit",
+      "request": "POST /build/deposit",
+      "status": 200,
+      "ok": true,
+      "note": ""
+    },
+    {
+      "feature": "Build limit order",
+      "request": "POST /build/limit",
+      "status": 200,
+      "ok": true,
+      "note": ""
+    },
+    {
+      "feature": "Positions of an address",
+      "request": "GET /positions/addr_test1qplxp9g2r40ycx03uprgaxtfdj7l4r39q32yvytae7q4g4tnd4zdtdmjhce056q6h85zx0qsm5garjq0kj8mkl7jqltqtr9fa2",
+      "status": 200,
+      "ok": true,
+      "note": ""
+    },
+    {
+      "feature": "Build withdrawal",
+      "request": "POST /build/withdraw",
+      "status": 200,
+      "ok": true,
+      "note": ""
+    },
+    {
+      "feature": "Price scenarios",
+      "request": "GET /simulate",
+      "status": 200,
+      "ok": true,
+      "note": ""
+    },
+    {
+      "feature": "Alerts",
+      "request": "GET /alerts/addr_test1qplxp9g2r40ycx03uprgaxtfdj7l4r39q32yvytae7q4g4tnd4zdtdmjhce056q6h85zx0qsm5garjq0kj8mkl7jqltqtr9fa2",
+      "status": 200,
+      "ok": true,
+      "note": ""
+    },
+    {
+      "feature": "Rebalance preview",
+      "request": "GET /rebalance",
+      "status": 200,
+      "ok": true,
+      "note": ""
+    },
+    {
+      "feature": "Cover quote",
+      "request": "GET /cover/quote",
+      "status": 200,
+      "ok": true,
+      "note": ""
+    },
+    {
+      "feature": "Build cover purchase",
+      "request": "POST /build/cover",
+      "status": 200,
+      "ok": true,
+      "note": ""
+    },
+    {
+      "feature": "Cover pool solvency",
+      "request": "GET /cover/pool/lovelace-cd9f3fbbe84e79743ed815e0c3efad9b7ae1b335b7f8819302e5191474555344",
+      "status": 200,
+      "ok": true,
+      "note": ""
+    },
+    {
+      "feature": "Checkout quote",
+      "request": "GET /checkout/quote",
+      "status": 200,
+      "ok": true,
+      "note": ""
+    },
+    {
+      "feature": "Build checkout",
+      "request": "POST /build/checkout",
+      "status": 200,
+      "ok": true,
+      "note": ""
+    },
+    {
+      "feature": "Markets: YES odds",
+      "request": "GET /price/cd9f3fbbe84e79743ed815e0c3efad9b7ae1b335b7f8819302e5191474594553-cd9f3fbbe84e79743ed815e0c3efad9b7ae1b335b7f8819302e5191474555344",
+      "status": 200,
+      "ok": true,
+      "note": ""
+    },
+    {
+      "feature": "Markets: buy YES",
+      "request": "POST /build/swap",
+      "status": 200,
+      "ok": true,
+      "note": ""
+    },
+    {
+      "feature": "Vesting schedules",
+      "request": "GET /unlocks/cd9f3fbbe84e79743ed815e0c3efad9b7ae1b335b7f8819302e5191474594553-cd9f3fbbe84e79743ed815e0c3efad9b7ae1b335b7f8819302e5191474555344",
+      "status": 200,
+      "ok": true,
+      "note": ""
+    },
+    {
+      "feature": "Build vesting lock",
+      "request": "POST /build/token-lock",
+      "status": 200,
+      "ok": true,
+      "note": ""
+    },
+    {
+      "feature": "Build vesting claim",
+      "request": "POST /build/token-claim",
+      "status": 200,
+      "ok": true,
+      "note": ""
+    },
+    {
+      "feature": "OpenAPI description",
+      "request": "GET /openapi.json",
+      "status": 200,
+      "ok": true,
+      "note": ""
+    },
+    {
+      "feature": "MCP: list tools",
+      "request": "POST /mcp",
+      "status": 200,
+      "ok": true,
+      "note": ""
+    },
+    {
+      "feature": "MCP: call get_pools",
+      "request": "POST /mcp",
+      "status": 200,
+      "ok": true,
+      "note": ""
+    },
+    {
+      "feature": "MCP: no signing tool",
+      "request": "POST /mcp",
+      "status": 200,
+      "ok": true,
+      "note": ""
+    },
+    {
+      "feature": "Safety: no secret file served",
+      "request": "GET /.env.local",
+      "status": 404,
+      "ok": true,
+      "note": ""
+    }
+  ]
+}

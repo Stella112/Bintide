@@ -32,6 +32,8 @@ just frontend     # http://localhost:8787, for the chain in .env and the pools i
 
 The root `.env` holds connection variables only (no secrets); `off-chain/.env.example` lists the secrets that go in the untracked `off-chain/.env.local`. The frontend and API take a Demeter preprod key (`DEMETER_API_KEY`) or a local devnet (`INDEXER_URL`).
 
+Test results for every feature, and how to rerun them: [`docs/TESTING.md`](docs/TESTING.md).
+
 ## How the criteria are met
 
 | Criterion | Where to look |
