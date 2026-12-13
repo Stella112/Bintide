@@ -285,6 +285,15 @@ export const routes: Route[] = [
   },
   {
     method: "POST",
+    path: "/cover/quote",
+    summary: "Quote on-chain parametric cover for a position (parameters in the body)",
+    params: [],
+    body: Object.fromEntries(COVER_PARAMS.map((p) => [p.name, { type: p.type, required: p.required, description: p.description }])),
+    returns: "The same cover quote as GET /cover/quote.",
+    handler: async (sdk, input) => coverQuote(sdk, input),
+  },
+  {
+    method: "POST",
     path: "/build/cover",
     summary: "Build an unsigned cover purchase for a position",
     params: [],

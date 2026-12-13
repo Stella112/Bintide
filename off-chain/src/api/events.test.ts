@@ -3,7 +3,7 @@ import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
 import { type PoolSnapshot } from "../bintide/sdk.js";
-import { diff, EventHub, sign } from "./events.js";
+import { diff, EventHub, sign , textFrame } from "./events.js";
 
 const snap = (over: Partial<PoolSnapshot> = {}): PoolSnapshot => ({
   poolId: "p",
@@ -70,5 +70,12 @@ describe("webhooks", () => {
     expect(r.secret).toMatch(/^[0-9a-f]{64}$/);
     expect(on.unregister(r.id)).toBe(true);
     expect(on.unregister(r.id)).toBe(false);
+  });
+});
+
+describe("websocket frames", () => {
+  it("frames short and medium text as a server does", () => {
+    expect([...textFrame("hi")]).toEqual([0x81, 2, 104, 105]);
+    expect([...textFrame("a".repeat(300)).subarray(0, 4)]).toEqual([0x81, 126, 1, 44]);
   });
 });

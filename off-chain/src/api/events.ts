@@ -1,6 +1,8 @@
 // Live updates: fills, bin changes, observation updates and Range Cover
 // policy changes, found by comparing pool snapshots between polls.
 //
+//   GET  /events          also a websocket (upgrade the same path), one JSON
+//                         event per text message; it only sends
 //   GET  /events          a server-sent event stream (text/event-stream)
 //   POST /webhooks        register a URL; each event is POSTed to it, signed
 //                         with HMAC-SHA256 under a secret returned once
@@ -10,8 +12,9 @@
 // off unless BINTIDE_WEBHOOKS=on, because the server would POST to any URL it
 // is given; registrations live in memory and are lost on restart.
 
-import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { type ServerResponse } from "node:http";
+import { type Duplex } from "node:stream";
 
 import { type BinTide, type PoolSnapshot } from "../bintide/sdk.js";
 
@@ -69,10 +72,29 @@ export function sign(secret: string, body: string): string {
   return createHmac("sha256", secret).update(body).digest("hex");
 }
 
+const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+
+/** One unmasked, unfragmented text frame, as a server sends it. */
+export function textFrame(text: string): Buffer {
+  const data = Buffer.from(text, "utf8");
+  const n = data.length;
+  let head: Buffer;
+  if (n < 126) head = Buffer.from([0x81, n]);
+  else if (n < 65_536) head = Buffer.from([0x81, 126, n >> 8, n & 0xff]);
+  else {
+    head = Buffer.alloc(10);
+    head[0] = 0x81;
+    head[1] = 127;
+    head.writeBigUInt64BE(BigInt(n), 2);
+  }
+  return Buffer.concat([head, data]);
+}
+
 type Hook = { id: string; url: string; secret: string };
 
 export class EventHub {
   private streams = new Set<ServerResponse>();
+  private sockets = new Set<Duplex>();
   private hooks = new Map<string, Hook>();
   private last = new Map<string, PoolSnapshot>();
   private timer?: NodeJS.Timeout;
@@ -93,6 +115,25 @@ export class EventHub {
       this.streams.delete(res);
       this.schedule();
     });
+    this.schedule();
+  }
+
+  /** Attach a websocket client (RFC 6455), server to client only. */
+  socket(socket: Duplex, key: string) {
+    const accept = createHash("sha1").update(key + WS_GUID).digest("base64");
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+    this.sockets.add(socket);
+    const drop = () => {
+      this.sockets.delete(socket);
+      socket.destroy();
+      this.schedule();
+    };
+    // Nothing is read from a client but its close (opcode 8).
+    socket.on("data", (d: Buffer) => {
+      if (((d[0] ?? 0) & 0x0f) === 8) drop();
+    });
+    socket.on("error", drop);
+    socket.on("close", drop);
     this.schedule();
   }
 
@@ -119,7 +160,7 @@ export class EventHub {
 
   /** Poll only while someone listens. */
   private schedule() {
-    const listening = this.streams.size > 0 || this.hooks.size > 0;
+    const listening = this.streams.size > 0 || this.sockets.size > 0 || this.hooks.size > 0;
     if (listening && !this.timer) {
       this.timer = setInterval(() => void this.poll(), this.intervalMs);
       this.timer.unref();
@@ -157,6 +198,7 @@ export class EventHub {
   private async emit(e: BinTideEvent) {
     const body = JSON.stringify(e);
     for (const s of this.streams) s.write(`event: ${e.type}\ndata: ${body}\n\n`);
+    for (const s of this.sockets) s.write(textFrame(body));
     await Promise.all(
       [...this.hooks.values()].map((h) =>
         fetch(h.url, {

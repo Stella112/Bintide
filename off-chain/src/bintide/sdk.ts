@@ -351,6 +351,18 @@ export type ShareLock = {
   recoveryTime: number;
 };
 
+/** Each bin's value in quote units at its own price; the three largest. */
+export function largestBins(bins: { index: number; x: bigint; y: bigint; priceNum: bigint }[]): { index: number; value: bigint; shareBps: bigint }[] {
+  const valued = bins.map((b) => ({ index: b.index, value: (b.x * b.priceNum) / PRICE_SCALE + b.y }));
+  const total = valued.reduce((s, b) => s + b.value, 0n);
+  if (total === 0n) return [];
+  return valued
+    .sort((a, b) => (b.value > a.value ? 1 : b.value < a.value ? -1 : a.index - b.index))
+    .slice(0, 3)
+    .filter((b) => b.value > 0n)
+    .map((b) => ({ ...b, shareBps: (b.value * 10_000n) / total }));
+}
+
 export class BinTide {
   private readonly entries: Entry[];
   private readonly quoteTtlMs: number;
@@ -489,6 +501,8 @@ export class BinTide {
       bins: DepthBin[];
       totalAskBase: bigint;
       totalBidQuote: bigint;
+      /** The three bins holding the most value, with each one's share of the pool's. */
+      largestBins: { index: number; value: bigint; shareBps: bigint }[];
       buy?: SwapQuoteView;
       sell?: SwapQuoteView;
     } = {
@@ -496,6 +510,7 @@ export class BinTide {
       bins: depth,
       totalAskBase: bins.filter((b) => b.index >= state.activeIndex).reduce((s, b) => s + b.x, 0n),
       totalBidQuote: bins.filter((b) => b.index <= state.activeIndex).reduce((s, b) => s + b.y, 0n),
+      largestBins: largestBins(bins),
     };
     if (size !== undefined) {
       const now = Date.now();

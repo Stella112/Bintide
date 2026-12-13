@@ -637,6 +637,80 @@
             }
           }
         }
+      },
+      "post": {
+        "summary": "Quote on-chain parametric cover for a position (parameters in the body)",
+        "operationId": "postCoverQuote",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The same cover quote as GET /cover/quote.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The quote cannot be filled; the error says why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "positionId",
+                  "termMs",
+                  "cap"
+                ],
+                "properties": {
+                  "positionId": {
+                    "type": "string",
+                    "description": "<pool id>:<owner address>."
+                  },
+                  "termMs": {
+                    "type": "string",
+                    "description": "Cover term in ms."
+                  },
+                  "cap": {
+                    "type": "string",
+                    "description": "Cover cap in lovelace."
+                  },
+                  "coverBps": {
+                    "type": "string",
+                    "description": "Share of the shortfall paid, in bps (default 8000)."
+                  },
+                  "deductible": {
+                    "type": "string",
+                    "description": "Lovelace of shortfall not paid (default 0)."
+                  }
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/build/cover": {

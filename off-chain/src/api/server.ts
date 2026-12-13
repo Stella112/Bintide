@@ -39,7 +39,7 @@ const WEB_FILES: Record<string, [string, string]> = {
 export function createApiServer(sdk: BinTide, options: { webDir?: string | null; events?: EventHub } = {}): Server {
   const webDir = options.webDir === undefined ? WEB_DIR : options.webDir;
   const events = options.events ?? new EventHub(sdk);
-  return createServer(async (req, res) => {
+  const server = createServer(async (req, res) => {
     const send = (status: number, body: unknown) => {
       res.writeHead(status, {
         "content-type": "application/json",
@@ -73,4 +73,11 @@ export function createApiServer(sdk: BinTide, options: { webDir?: string | null;
       send(500, { error: (e as Error)?.message ?? String(e) });
     }
   });
+  // The same events as GET /events, over a websocket.
+  server.on("upgrade", (req, socket) => {
+    const key = req.headers["sec-websocket-key"];
+    if (new URL(req.url ?? "/", "http://localhost").pathname !== "/events" || typeof key !== "string") return socket.destroy();
+    events.socket(socket, key);
+  });
+  return server;
 }
