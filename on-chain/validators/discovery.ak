@@ -28,6 +28,10 @@ pub type Announcement {
   /// The stake operator of a staked pool, empty otherwise; a reader needs it
   /// to derive the pool's address.
   operator: ByteArray,
+  /// Where the pool's reference scripts sit (policy, spend, swap, then stake
+  /// if staked), so a reader can build transactions. A wrong one only makes
+  /// that reader's transaction fail.
+  refs: List<OutputReference>,
 }
 
 /// The beacon name of a pair.
@@ -102,6 +106,7 @@ fn ada_tusd() -> Announcement {
     pool_id: fixtures.pool_id,
     seed: fixtures.ref(0),
     operator: #"",
+    refs: [],
   }
 }
 

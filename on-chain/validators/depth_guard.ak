@@ -14,10 +14,10 @@ use bintide/types.{Observation}
 
 pub type DepthFloor {
   pool_id: PolicyId,
-  /// Least base units within the far band on the ask side.
-  min_ask_far: Int,
-  /// Least quote units within the far band on the bid side.
-  min_bid_far: Int,
+  /// Least base units within the near band (1%) on the ask side.
+  min_ask_near: Int,
+  /// Least quote units within the near band (1%) on the bid side.
+  min_bid_near: Int,
   /// How old the observation may be at the start of the validity range.
   max_age_ms: Int,
 }
@@ -37,8 +37,8 @@ validator depth_guard(observation_hash: ByteArray, max_window_ms: Int) {
     and {
       obs.pool_id == floor.pool_id,
       now - obs.last_update <= floor.max_age_ms,
-      obs.ask_far >= floor.min_ask_far,
-      obs.bid_far >= floor.min_bid_far,
+      obs.ask_near >= floor.min_ask_near,
+      obs.bid_near >= floor.min_bid_near,
     }
   }
 
@@ -102,7 +102,7 @@ fn run(floor: DepthFloor, at: Int) -> Bool {
 }
 
 fn floor() -> DepthFloor {
-  DepthFloor { pool_id: pool, min_ask_far: 100, min_bid_far: 40, max_age_ms: 3_600_000 }
+  DepthFloor { pool_id: pool, min_ask_near: 50, min_bid_near: 20, max_age_ms: 3_600_000 }
 }
 
 test depth_met_accepted() {
@@ -110,11 +110,11 @@ test depth_met_accepted() {
 }
 
 test thin_bid_side_rejected() {
-  !run(DepthFloor { ..floor(), min_bid_far: 41 }, 1_500_000)
+  !run(DepthFloor { ..floor(), min_bid_near: 21 }, 1_500_000)
 }
 
 test thin_ask_side_rejected() {
-  !run(DepthFloor { ..floor(), min_ask_far: 101 }, 1_500_000)
+  !run(DepthFloor { ..floor(), min_ask_near: 51 }, 1_500_000)
 }
 
 test stale_observation_rejected() {

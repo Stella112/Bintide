@@ -13,7 +13,7 @@ import {
 import { findValidator, LANGUAGE_VERSION, bundledBlueprint, type ChainAccess } from "../contract.js";
 import { type AssetId, type OutRef } from "./pool.js";
 
-export type Announcement = { base: AssetId; quote: AssetId; poolId: string; seed: OutRef; operator: string };
+export type Announcement = { base: AssetId; quote: AssetId; poolId: string; seed: OutRef; operator: string; refs: OutRef[] };
 
 export function beaconScript(): { code: string; hash: string } {
   if (bundledBlueprint === null) throw new Error("No blueprint bundled: run the on-chain build, then the off-chain build.");
@@ -42,7 +42,7 @@ export async function announcePool(
   const script = beaconScript();
   const builder = new TxBuilder({ network: input.network, provider: input.provider });
   const name = pairName(a.base, a.quote);
-  const datum = mConStr0([asset(a.base), asset(a.quote), a.poolId, outputReferenceData(a.seed), a.operator]);
+  const datum = mConStr0([asset(a.base), asset(a.quote), a.poolId, outputReferenceData(a.seed), a.operator, a.refs.map(outputReferenceData)]);
   const address = builder.scriptAddress({ code: script.code, version: LANGUAGE_VERSION });
   return builder.build(
     [
@@ -56,7 +56,7 @@ export async function announcePool(
 
 const outputReferenceData = (r: OutRef) => mConStr0([r.txHash, BigInt(r.outputIndex)]);
 
-type Json = { constructor?: number | bigint; fields?: Json[]; bytes?: string; int?: number | bigint };
+type Json = { constructor?: number | bigint; fields?: Json[]; list?: Json[]; bytes?: string; int?: number | bigint };
 
 /** Every announcement for the pair, unverified; malformed ones are skipped. */
 export async function announcements(provider: ChainAccess, address: string, base: AssetId, quote: AssetId): Promise<Announcement[]> {
@@ -66,7 +66,8 @@ export async function announcements(provider: ChainAccess, address: string, base
   for (const u of utxos) {
     if (!u.output.plutusData) continue;
     const f = deserializeDatum<Json>(u.output.plutusData).fields ?? [];
-    const [b, q, id, seed, op] = f;
+    const [b, q, id, seed, op, refs] = f;
+    const outRefs = (refs?.list ?? []).map((r) => ({ txHash: r.fields?.[0]?.bytes ?? "", outputIndex: Number(r.fields?.[1]?.int ?? -1) }));
     const txHash = seed?.fields?.[0]?.bytes, ix = seed?.fields?.[1]?.int;
     const bp = b?.fields?.[0]?.bytes, bn = b?.fields?.[1]?.bytes, qp = q?.fields?.[0]?.bytes, qn = q?.fields?.[1]?.bytes;
     if (bp === undefined || bn === undefined || qp === undefined || qn === undefined) continue;
@@ -77,6 +78,7 @@ export async function announcements(provider: ChainAccess, address: string, base
       poolId: id.bytes,
       seed: { txHash, outputIndex: Number(ix) },
       operator: op.bytes,
+      refs: outRefs.filter((r) => r.txHash && r.outputIndex >= 0),
     });
   }
   return out;

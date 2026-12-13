@@ -776,6 +776,8 @@ export class BinTidePool {
     payer?: Payer,
     validUntil?: number,
     recipient?: { address: string; value: Record<string, bigint> },
+    /** Extra parts needing a bounded validity range starting at `validFrom` (the depth guard). */
+    extra?: { parts: unknown[]; validFrom: number; maxWindowMs: number },
   ): Promise<BuiltTx> => {
     if (quote.legs.length === 0) throw new Error(quote.shortfall ?? "empty swap");
     const [refs, settings] = await Promise.all([this.refs(), this.settingsUtxo()]);
@@ -822,7 +824,10 @@ export class BinTidePool {
       ),
     ];
     // A quote's validity window: a signed swap cannot land after it.
-    if (validUntil !== undefined) parts.push(validity({ until: validUntil }) as never);
+    if (extra) {
+      const until = Math.min(validUntil ?? Number.MAX_SAFE_INTEGER, extra.validFrom + extra.maxWindowMs - 1_000);
+      parts.push(validity({ from: extra.validFrom, until }) as never, ...(extra.parts as never[]));
+    } else if (validUntil !== undefined) parts.push(validity({ until: validUntil }) as never);
     if (recipient) parts.push(output({ address: recipient.address, value: recipient.value, label: "recipient" }) as never);
     // D-39, S-9: the protocol fee to the treasury named in Settings.
     if (fee.amount > 0n) {

@@ -24,6 +24,8 @@ import {
 import { type ChainAccess } from "./contract.js";
 import { launchSettings, ProtocolSettings, type SettingsDeployment } from "./settings.js";
 import { amountOf, ADA, BinTidePool, readEpochClock, SweepNeeded, type OutRef, type PoolConfig } from "./bintide/pool.js";
+import { announcePool } from "./bintide/discovery.js";
+import { depthGuardRegistration } from "./bintide/depth-guard.js";
 import { BinTideObservation, DEMO_OBSERVATION } from "./bintide/observation.js";
 import { BinTideCover, DEMO_COVER, feedAddress } from "./bintide/cover.js";
 import { type PoolRecord } from "./bintide/sdk.js";
@@ -188,6 +190,24 @@ export async function deployDemo(ctx: DeployContext, networkName: string): Promi
   };
   const records: PoolRecord[] = [];
 
+  const announce = async (pool: BinTidePool, seed: PoolRecord["seed"], refScripts: PoolRecord["refScripts"], operator = "") => {
+    const state = await pool.poolState();
+    const built = await announcePool(
+      { provider: ctx.provider, network: ctx.network },
+      {
+        base: state.config.base,
+        quote: state.config.quote,
+        poolId: pool.poolId,
+        seed,
+        operator,
+        refs: [refScripts.policy, refScripts.spend, refScripts.swap, ...(refScripts.stake ? [refScripts.stake] : [])],
+      },
+      state.utxo,
+      ctx.wallet,
+    );
+    log(`announced ${pool.poolId} under its pair beacon (${await ctx.submit(built)})`);
+  };
+
   // ---- ADA/tUSD: bins -5..5, ADA above the price, tUSD below.
   {
     // D-40: the ADA/tUSD bins stake; this wallet's key chooses the stake pool.
@@ -279,7 +299,17 @@ export async function deployDemo(ctx: DeployContext, networkName: string): Promi
       log(`protocol fee ${protocolFeeBps} bps to the treasury (${txs.proposeFee}, ${txs.applyFee})`);
     }
 
+    // D-50: announce the pool under its pair beacon.
+    await announce(pool, seed, refScripts, stake.operator);
+    // D-51: register the pool's depth guard, so checkouts enforce their floor.
+    const guardTx = await new TxBuilder({ network: ctx.network, provider: ctx.provider }).build(
+      [depthGuardRegistration(obs.script.hash)],
+      { payer: ctx.wallet },
+    );
+    txs.registerDepthGuard = await ctx.submit(guardTx);
+
     records.push({
+      depthGuard: true,
       name: "ADA/tUSD",
       seed,
       settings: settingsRef,
@@ -335,6 +365,8 @@ export async function deployDemo(ctx: DeployContext, networkName: string): Promi
     for (const i of [0, 1, 2]) txs[`deposit${i}`] = await ctx.submit(await pool.deposit(i, 10_000_000n, 0n));
     for (const i of [-2, -1]) txs[`deposit${i}`] = await ctx.submit(await pool.deposit(i, 0n, 5_000_000n));
     log(`tYES/tUSD pool ${pool.poolId} at ${pool.address}`);
+    // D-50: announce the pool under its pair beacon.
+    await announce(pool, seed, refScripts);
     records.push({ name: "tYES/tUSD", seed, settings: settingsRef, refScripts, fixtures });
     deployment.pools.push({ name: "tYES/tUSD", poolId: pool.poolId, address: pool.address, swapScriptHash: pool.scripts.swapHash, seed, refScripts, txs });
   }

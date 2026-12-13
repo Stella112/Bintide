@@ -19,6 +19,8 @@ export type { BuiltTx };
 import { type ChainAccess, type SettingsRef } from "../contract.js";
 import { chainTime } from "../settings.js";
 import { bitIsSet, depositShares, ladderPrice, PRICE_SCALE, shareName, withdrawAmounts } from "./math.js";
+import { announcements, beaconAddress } from "./discovery.js";
+import { depthGuardParts, GUARD_WINDOW_MS } from "./depth-guard.js";
 import { BinTideObservation, type Observation, type ObservationParams } from "./observation.js";
 import { BinTideCover, decodeFeed, DEMO_COVER, type CoverParams, type CoverPoolView, type CoverQuote, type PolicyDatum } from "./cover.js";
 import { addWitnesses, deserializeAddress, deserializeDatum, pubKeyAddress, serializeAddressObj, TxBuilder } from "@meshsdk/core";
@@ -62,6 +64,8 @@ const samePair = (a: Pair, b: Pair) => pairKey(a) === pairKey(b);
  * re-derive its scripts and find it on chain. JSON-safe.
  */
 export type PoolRecord = {
+  /** D-51: the pool's depth guard is registered, so checkouts enforce their floor on chain. */
+  depthGuard?: boolean;
   /** A display name, e.g. "ADA/tUSD". */
   name: string;
   seed: OutRef;
@@ -112,6 +116,11 @@ export type BinTideOptions = {
   pools: PoolRecord[];
   /** The default payer and signer; builds may name another payer (a wallet or an address). */
   wallet?: TxWallet;
+  /**
+   * D-50: also find pools from their pair beacons on chain, trusting only this
+   * Settings instance (and, for staked pools, this epoch clock).
+   */
+  discovery?: { settings: SettingsRef; epoch?: EpochClock };
   /** How long a quote stays valid, in ms (default 120 000). */
   quoteTtlMs?: number;
   /** An observation older than this is flagged stale, in ms (default 3 600 000). */
@@ -371,7 +380,37 @@ export class BinTide {
   // ------------------------------------------------------- 1. discover
 
   /** Every registered pool found on chain, for `pair` if given. */
+  /** The pair's pools announced on chain and not yet known, each verified before it is kept. */
+  async discoverFromBeacons(pair: Pair): Promise<void> {
+    const trust = this.options.discovery;
+    if (!trust) return;
+    const { provider, network, wallet } = this.options;
+    const networkId = trust.settings.address.startsWith("addr_test") ? 0 : 1;
+    for (const a of await announcements(provider, beaconAddress(networkId), pair.base, pair.quote)) {
+      if (this.entries.some((e) => e.pool.poolId === a.poolId)) continue;
+      if (a.operator && !trust.epoch) continue;
+      try {
+        const stake = a.operator ? { operator: a.operator } : undefined;
+        const epoch = a.operator ? trust.epoch : undefined;
+        const [policy, spendRef, swap, stakeRef] = a.refs;
+        if (!policy || !spendRef || !swap) continue;
+        const refScripts = { policy, spend: spendRef, swap, ...(stakeRef ? { stake: stakeRef } : {}) };
+        const record: PoolRecord = { name: `beacon:${a.poolId.slice(0, 8)}`, seed: a.seed, settings: trust.settings, stake, epoch, refScripts };
+        const pool = new BinTidePool({ provider, network, wallet }, { seed: a.seed, settings: trust.settings, stake, epoch, refScripts });
+        // The id must derive from the seed, and the pool NFT must sit at the
+        // address these scripts give, with this pair.
+        if (pool.poolId !== a.poolId) continue;
+        const { config } = await pool.poolState();
+        if (!samePair(pair, { base: config.base, quote: config.quote })) continue;
+        this.entries.push({ record, pool, observation: undefined, cover: undefined });
+      } catch {
+        continue; // announced, but not a pool of these scripts
+      }
+    }
+  }
+
   async discoverPools(pair?: Pair): Promise<PoolInfo[]> {
+    if (pair) await this.discoverFromBeacons(pair);
     const out: PoolInfo[] = [];
     for (const e of this.entries) {
       let state: PoolState;
@@ -642,7 +681,12 @@ export class BinTide {
    * rebuilds). A quote without its plan (one that came over JSON) is quoted
    * again and must still meet its minReceived and maxPaid.
    */
-  async buildSwap(quote: SwapQuoteView, payer?: Payer, recipient?: { address: string; value: Record<string, bigint> }): Promise<BuiltTx> {
+  async buildSwap(
+    quote: SwapQuoteView,
+    payer?: Payer,
+    recipient?: { address: string; value: Record<string, bigint> },
+    extra?: { parts: unknown[]; validFrom: number; maxWindowMs: number },
+  ): Promise<BuiltTx> {
     if (!quote.fillable) throw new Error(quote.failure ?? "the quote cannot be filled");
     const { e } = await this.resolve(quote.poolId);
     const st = this.statsOf(quote.poolId);
@@ -657,7 +701,7 @@ export class BinTide {
         throw err;
       }
       if (moved) st.rebuilt += 1;
-      return this.buildSwap(fresh, payer, recipient);
+      return this.buildSwap(fresh, payer, recipient, extra);
     }
     const spent = await this.spentOf(e, quote.dependsOn);
     if (spent.length) {
@@ -665,7 +709,7 @@ export class BinTide {
       throw new StaleQuoteError(spent);
     }
     st.built += 1;
-    return e.pool.buildSwap(plan.state, plan.swap, payer, quote.validUntil, recipient);
+    return e.pool.buildSwap(plan.state, plan.swap, payer, quote.validUntil, recipient, extra);
   }
 
   /** Swap outcomes this SDK instance has seen (item 9): how often state moved under a quote. */
@@ -1017,11 +1061,29 @@ export class BinTide {
     return { ...q, depth };
   }
 
-  async buildCheckout(quote: SwapQuoteView, payer: Payer, recipient: string): Promise<BuiltTx> {
+  /**
+   * The checkout transaction. Where the pool has a depth guard (D-51), the
+   * floor the quote was checked against is enforced on chain too: the
+   * transaction is refused if the price observation then shows less.
+   */
+  async buildCheckout(quote: SwapQuoteView & { depth?: CheckoutDepth }, payer: Payer, recipient: string): Promise<BuiltTx> {
     const p = quote.request.pair;
     const out = quote.request.side === "buy" ? p.base : p.quote;
     const unit = out.policy === "" ? "lovelace" : out.policy + out.name;
-    return this.buildSwap(quote, payer, { address: recipient, value: { [unit]: quote.amountOut } });
+    const to = { address: recipient, value: { [unit]: quote.amountOut } };
+    const { e } = await this.resolve(quote.poolId);
+    if (!e.record.depthGuard || !e.observation) return this.buildSwap(quote, payer, to);
+    const floor = quote.depth?.floor ?? quote.amountOut * 2n;
+    const [observation, now] = await Promise.all([e.observation.fetch(), chainTime(this.options.provider)]);
+    const parts = depthGuardParts({
+      observationHash: e.observation.script.hash,
+      observation: observation.utxo,
+      poolId: e.pool.poolId,
+      minAskNear: quote.request.side === "buy" ? floor : 0n,
+      minBidNear: quote.request.side === "buy" ? 0n : floor,
+      maxAgeMs: this.staleAfterMs,
+    });
+    return this.buildSwap(quote, payer, to, { parts, validFrom: now, maxWindowMs: GUARD_WINDOW_MS });
   }
 
   // ------------------------------------------------- share locks (D-41)
