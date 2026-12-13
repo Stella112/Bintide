@@ -8,6 +8,26 @@ A Cardano liquidity pool where every price level (bin) is its own UTxO, with on-
 
 Nothing here is audited. Range Cover is on-chain parametric cover: not insurance. Every test token and the price feed are **TESTNET FIXTURE**s, labelled in code, docs and on screen.
 
+## At a glance
+
+| | |
+|---|---|
+| **Try it** | [Open the app](https://bintide-app.vercel.app) (preprod, connect a CIP-30 wallet) · [Read the overview](https://bintide.vercel.app) · [Developer docs](https://bintide.vercel.app/docs) |
+| **The problem** | Liquidity providers carry range risk alone, can't see where they stand, and every app rebuilds its own market. |
+| **What BinTide does** | Each price level is its own UTxO with its own share tokens, so a position is an asset other contracts can read. Providers pick exact prices, can buy cover bound to their shares that pays by formula, and apps plug in through one SDK, HTTP API or MCP server. |
+| **Proof it works** | Deployed on preprod (addresses below); 300 contract tests, 79 unit tests, devnet end-to-end tests, 32 of 32 live feature checks and a real swap through the hosted app: [`docs/TESTING.md`](docs/TESTING.md). |
+| **How it makes money** | A 0.05% protocol fee on swaps to a DAO-voted treasury ([Business model](#business-model)). |
+
+![The BinTide dashboard on preprod: pool price, time-weighted observation, TESTNET FIXTURE external price, and the swap form](docs/img/dashboard.png)
+
+<details><summary>Overview site and developer docs</summary>
+
+![The overview site](docs/img/landing.png)
+
+![The developer documentation](docs/img/docs.png)
+
+</details>
+
 ## What it does
 
 - **Bin pool** (`on-chain/validators/pool.ak`, `swap.ak`). Each bin is a UTxO at a fixed price on a geometric ladder, found by a beacon token. Swaps cross bins in order at each bin's fixed price; the fee stays in the bin. Deposits mint per-bin share tokens; a one-sided deposit away from the price is a limit order. Because bins are separate UTxOs, swaps in different price ranges do not contend for one pool UTxO.
