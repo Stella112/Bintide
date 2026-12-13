@@ -14,3 +14,4 @@ export * from "./bintide/pool.js";
 export * from "./bintide/observation.js";
 export * from "./bintide/cover.js";
 export * from "./bintide/sdk.js";
+export * from "./bintide/dao.js";

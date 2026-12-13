@@ -136,3 +136,18 @@ Primary build environment: a Docker container (`ubuntu:24.04`, `--init`, 3 GB me
 | `pubKeyAddress(hash)` and `serializeAddressObj(obj, networkId)` give an enterprise address (the fixture feed's address, D-36) | `@meshsdk/common/dist/index.d.ts` line 1100; `@meshsdk/core/dist/index.d.ts` line 166 | @meshsdk/core 2.0.1 |
 | A TxBuilder output without lovelace holds the minimum it needs (the cover policy output) | `@meshsdk/transaction/dist/index.d.ts` line 5437 (`OutputParams.value` doc comment); devnet `e2e_frontend_smoke` bought cover on 11 bins | @meshsdk/core 2.0.1 |
 | Pyth on Cardano | **UNVERIFIED**: not read in this session; tier 1 uses the TESTNET FIXTURE feed (D-28) | |
+
+## Tier 2: protocol fee, staking, launch, DAO treasury (13 Dec 2026)
+
+| Claim | Source | Version |
+|---|---|---|
+| `withdrawal.plutus({ amount, script, redeemer })`, `certificate.stakeRegistration({ stake, witness })`, `certificate.stakeDelegation({ stake, pool, witness })` | `off-chain/node_modules/@meshsdk/transaction/dist/index.d.ts` (`WithdrawalBuilders`, `CertificateBuilders`) | @meshsdk/core 2.0.1 |
+| `serializeRewardAddress(hash, isScript, networkId)`; `scriptAddress(hash, stakeHash, isScriptStake)` | `@meshsdk/core` and `@meshsdk/common` type declarations | @meshsdk/core 2.0.1 |
+| `fetchAccountInfo(reward address).rewards` is the provider's withdrawable amount (Yaci maps `withdrawable_amount`) | `@meshsdk/provider` YaciProvider source | @meshsdk/core 2.0.1 |
+| `spend.plutus({ ..., datum: "none" })` spends a script output with no datum (the treasury's fee outputs) | `@meshsdk/transaction/dist/index.d.ts`, `SpendDatumInput` (line 1466) | @meshsdk/core 2.0.1 |
+| The four pool reference scripts in one transaction are 16,863 bytes, over the 16,384 limit, so the stake script has its own transaction | measured: Mesh build error on devnet | @meshsdk/core 2.0.1 |
+| Library linear vesting: `lockParts`, `requiredRemainder`, `vestingScript`; beneficiary claims what has vested, the locker recovers after `recoveryTime` | `@contracts-library/meshjs/dist/vesting/vesting.d.ts` | @contracts-library/meshjs 0.2.0 |
+| Library DAO: stake, proposal and vote validators ship precompiled (`dao/blueprint.ts`), each parameterised by `{ stakeTokenPolicy, stakeTokenName, settingsPolicy, settingsTokenName }`; their settings are a library Settings instance whose `current` is `DaoSettings` | `@contracts-library/meshjs/src/dao/{blueprint,types,datum}.ts`; `lib/contracts_library/dao/utils.ak` `get_dao_settings` | meshjs 0.2.0, aiken lib v0.1.0 |
+| Library DAO rules used: create needs stake >= `create` and sets `start_time` to the tx's upper bound, with cosigning stake = the creator's stake; accept needs cosigning stake >= `accept` before the draft ends; vote needs status Voting, stake >= `vote`, no lock on the proposal already, upper bound <= voting end; end-voting after voting end; tally before tally end; `EndProposal { winner }` after tally end, the winner a strict maximum >= `execute`, and its withdrawal present | `lib/contracts_library/dao/proposal/{mint,spend}.ak`, `dao/stake/spend.ak`, `dao/vote/mint.ak` | aiken lib v0.1.0 |
+| `am_i_the_winner(proposal_policy, own_hash, tx)`: exactly one input at the proposal script holding a proposal NFT, spent with `EndProposal { winner: Some(own_hash) }` | `lib/contracts_library/dao/proposal/effect.ak` | aiken lib v0.1.0 |
+| Conway: does a script stake credential need a DRep vote delegation before it can withdraw rewards? | **UNVERIFIED**; not read in this session. The `stake` operator can delegate the vote if needed (K-5) | |

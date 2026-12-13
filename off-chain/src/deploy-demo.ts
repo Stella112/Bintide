@@ -29,6 +29,8 @@ import { BinTideCover, DEMO_COVER, feedAddress } from "./bintide/cover.js";
 import { type PoolRecord } from "./bintide/sdk.js";
 import { type FeedKey, signFeed } from "./fixture-feed.js";
 import { chainTime } from "./settings.js";
+import { BinTideDao, daoToRecord, DEMO_DAO_THRESHOLDS, treasuryFeeCredential, type DaoRecord } from "./bintide/dao.js";
+import type { ProposalTimingConfig } from "@contracts-library/meshjs";
 
 export type DeployContext = {
   provider: ChainAccess;
@@ -42,8 +44,10 @@ export type DeployContext = {
   graceMs: bigint;
   /** D-40: the stake pool (bech32 id or key hash) the ADA/tUSD bins delegate to; left out, they are registered but not delegated. */
   stakePool?: string;
-  /** D-39: protocol fee in bps (default 5), paid to this wallet's key as treasury. */
+  /** D-39: protocol fee in bps (default 5), paid to the DAO treasury (D-42). */
   protocolFeeBps?: bigint;
+  /** D-42: the DAO's stage lengths in ms (default 10 minutes each). */
+  daoTimings?: ProposalTimingConfig;
   log?: (line: string) => void;
 };
 
@@ -54,7 +58,9 @@ export type Deployment = {
   /** Every TESTNET FIXTURE this deployment minted or signs with. */
   fixtures: Record<string, string>;
   settings: { address: string; policyId: string; tokenName: string; launchTx: string; deployment: SettingsDeployment };
-  tokens: { tUSD: string; tYES: string; mintTx: string };
+  tokens: { tUSD: string; tYES: string; tGOV: string; mintTx: string };
+  /** D-42: the DAO that governs the protocol-fee treasury. */
+  dao: DaoRecord;
   pools: {
     name: string;
     poolId: string;
@@ -136,28 +142,42 @@ export async function deployDemo(ctx: DeployContext, networkName: string): Promi
   const splitTx = await splitWallet(ctx);
   if (splitTx) log(`split the wallet into 7 UTxOs (${splitTx})`);
 
-  // Settings, unpaused, owned by this wallet's key; D-39: a protocol fee
-  // (default 5 bps) to this wallet's key as the treasury.
-  const protocolFeeBps = ctx.protocolFeeBps ?? 5n;
-  const treasuryKey = resolvePaymentKeyHash(ctx.address);
-  const launch = await launchSettings({ ...wb, applyDelay: 0, protocolFeeBps, feeTo: { kind: "key", hash: treasuryKey } });
-  const launchTx = await ctx.submit(launch.built);
-  const settingsRef = new ProtocolSettings({ ...wb, deployment: launch.deployment }).ref;
-  log(`settings ${settingsRef.address} (${launchTx})`);
-
-  // TESTNET FIXTURE tokens, minted by a script this wallet's key signs.
+  // TESTNET FIXTURE tokens, minted by a script this wallet's key signs:
+  // tUSD and tYES for the pools, tGOV for the DAO (D-42).
   const script: NativeScript = { type: "sig", keyHash: resolvePaymentKeyHash(ctx.address) };
   const policy = resolveNativeScriptHash(script);
   const tusdName = Buffer.from("tUSD").toString("hex");
   const yesName = Buffer.from("tYES").toString("hex");
+  const govName = Buffer.from("tGOV").toString("hex");
   const tusd = { policy, name: tusdName };
   const tyes = { policy, name: yesName };
   const builder = new TxBuilder({ network: ctx.network, provider: ctx.provider });
   const mintTx = await ctx.submit(
-    await builder.build([mint.native({ script, assets: { [tusdName]: 1_000_000_000_000n, [yesName]: 1_000_000_000n } })], { payer: ctx.wallet }),
+    await builder.build(
+      [mint.native({ script, assets: { [tusdName]: 1_000_000_000_000n, [yesName]: 1_000_000_000n, [govName]: 1_000n } })],
+      { payer: ctx.wallet },
+    ),
   );
-  log(`TESTNET FIXTURE tokens tUSD, tYES under ${policy} (${mintTx})`);
-  const fixtures = { [policy + tusdName]: "TESTNET FIXTURE", [policy + yesName]: "TESTNET FIXTURE" };
+  log(`TESTNET FIXTURE tokens tUSD, tYES, tGOV under ${policy} (${mintTx})`);
+  const fixtures = { [policy + tusdName]: "TESTNET FIXTURE", [policy + yesName]: "TESTNET FIXTURE", [policy + govName]: "TESTNET FIXTURE" };
+
+  // D-42: the DAO (library stake/proposal/vote validators) and its treasury.
+  const daoLaunch = await BinTideDao.launch(wb, {
+    govToken: { policy, name: govName },
+    thresholds: DEMO_DAO_THRESHOLDS,
+    timings: ctx.daoTimings ?? { draftLength: 600_000, votingLength: 600_000, tallyLength: 600_000 },
+  });
+  const daoTx = await ctx.submit(daoLaunch.built);
+  const dao = new BinTideDao(wb, daoLaunch.deployment);
+  log(`DAO settings ${dao.scripts.settingsPolicy}, treasury ${dao.treasuryAddress} (${daoTx})`);
+
+  // Settings, unpaused, owned by this wallet's key; D-39: a protocol fee
+  // (default 5 bps) to the DAO treasury.
+  const protocolFeeBps = ctx.protocolFeeBps ?? 5n;
+  const launch = await launchSettings({ ...wb, applyDelay: 0, protocolFeeBps, feeTo: treasuryFeeCredential(daoLaunch.deployment) });
+  const launchTx = await ctx.submit(launch.built);
+  const settingsRef = new ProtocolSettings({ ...wb, deployment: launch.deployment }).ref;
+  log(`settings ${settingsRef.address} (${launchTx})`);
 
   const deployment: Deployment = {
     network: networkName,
@@ -165,7 +185,17 @@ export async function deployDemo(ctx: DeployContext, networkName: string): Promi
     wallet: ctx.address,
     fixtures: { ...fixtures, "price feed": "TESTNET FIXTURE (Ed25519 key, public half below)" },
     settings: { ...settingsRef, launchTx, deployment: launch.deployment },
-    tokens: { tUSD: policy + tusdName, tYES: policy + yesName, mintTx },
+    tokens: { tUSD: policy + tusdName, tYES: policy + yesName, tGOV: policy + govName, mintTx },
+    dao: {
+      ...daoToRecord(daoLaunch.deployment),
+      launchTx: daoTx,
+      treasuryAddress: dao.treasuryAddress,
+      treasuryHash: dao.scripts.treasuryHash,
+      proposalHash: dao.scripts.proposalHash,
+      stakeHash: dao.scripts.stakeHash,
+      voteHash: dao.scripts.voteHash,
+      keepHash: dao.scripts.keepHash,
+    },
     pools: [],
   };
   const records: PoolRecord[] = [];

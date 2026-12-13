@@ -3,7 +3,12 @@ import { existsSync, readFileSync } from "node:fs";
 import { config as loadDotenv } from "dotenv";
 import {
   deserializeAddress,
+  mConStr0,
   mint,
+  output,
+  pubKeyAddress,
+  serializeAddressObj,
+  spend,
   MeshWallet,
   resolveNativeScriptHash,
   resolvePaymentKeyHash,
@@ -27,6 +32,8 @@ import { type AddressInfo } from "node:net";
 import { PredictionMarket } from "../../demo-client/market.js";
 import { Lender } from "../../demo-client/lender.js";
 import { Launch } from "../../demo-client/launch.js";
+import { TreasuryClient } from "../../demo-client/treasury.js";
+import { BinTideDao, daoFromRecord } from "./dao.js";
 import { EventHub } from "../api/events.js";
 import { chainTime } from "../settings.js";
 import { BinTideCover, DEMO_COVER } from "./cover.js";
@@ -1303,4 +1310,101 @@ const DEMO_MAX_BINS = 20;
     );
     console.log(`[launch] raises up to ${plan.raises} tUSD units; locked ${JSON.stringify(minted, (_k, v) => (typeof v === "bigint" ? v.toString() : v))}`);
   }, 900_000);
+
+  // INVARIANTS E-15 (e2e_dao_treasury, D-42): on the demo deployment (short
+  // DAO stages), swaps pay the protocol fee to the DAO treasury script; the
+  // treasury client (public SDK exports only) locks tGOV in two positions,
+  // proposes paying 2 ADA to a new key, accepts it, votes "pay" with 600 tGOV,
+  // ends the voting stage, tallies, and closes the poll: the key gets 2 ADA in
+  // that transaction and the treasury keeps the rest, tUSD included.
+  it("e2e_dao_treasury: protocol fees reach the treasury and only a DAO vote pays them out", async () => {
+    const provider = new YaciProvider(indexerUrl, adminUrl);
+    const words = MeshWallet.brew() as string[];
+    const wallet = new MeshWallet({ networkId: 0, fetcher: provider, submitter: provider, key: { type: "mnemonic", words } });
+    await wallet.init();
+    const address = await wallet.getChangeAddress();
+    for (const ada of ["10", "10000", "10000"]) await topup(provider, address, ada);
+    await poll(() => provider.fetchAddressUTxOs(address), (u) => u.length >= 3, FUNDING_WAIT_S);
+    const network = await resolveNetwork(
+      { network: "preprod", networkId: 0, provider: { kind: "yaci", url: indexerUrl, adminUrl }, mnemonic: words },
+      provider,
+    );
+    const submit = async (b: BuiltTx) => {
+      await b.sign();
+      await b.submit();
+      await waitForTx(provider, b.txHash, address);
+      return b.txHash;
+    };
+    const { pools, deployment } = await deployDemo(
+      { provider, network, wallet, address, submit, feedKey: generateFeedKey(), graceMs: 3_600_000n, protocolFeeBps: 30n,
+        daoTimings: { draftLength: 90_000, votingLength: 150_000, tallyLength: 120_000 } },
+      "devnet",
+    );
+    const dao = new BinTideDao({ provider, network, wallet }, daoFromRecord(deployment.dao));
+    expect(dao.treasuryAddress).toBe(deployment.dao.treasuryAddress);
+    const sdk = new BinTide({ provider, network, wallet, pools });
+    const ada = (await sdk.discoverPools()).find((p) => p.name === "ADA/tUSD")!;
+
+    // Fees in: a buy (tUSD fee) and a sell (ADA fee), and a 5 ADA gift.
+    await submit(await sdk.buildSwap(await sdk.quoteSwap({ pair: ada.pair, side: "buy", amount: 10_000_000n }), address));
+    await submit(await sdk.buildSwap(await sdk.quoteSwap({ pair: ada.pair, side: "sell", amount: 10_000_000n }), address));
+    await submit(await new TxBuilder({ network, provider }).build([output({ address: dao.treasuryAddress, value: { lovelace: 5_000_000n } })], { payer: wallet }));
+    const before = (await dao.treasury()).assets;
+    expect(before[deployment.tokens.tUSD]).toBe(30_000n);
+    expect(before.lovelace).toBeGreaterThanOrEqual(7_000_000n);
+
+    // The treasury cannot be spent without a poll.
+    const loose = (await provider.fetchAddressUTxOs(dao.treasuryAddress))[0]!;
+    await expect(
+      new TxBuilder({ network, provider })
+        .build([spend.plutus({ utxo: loose, script: dao.scripts.treasury, redeemer: { data: mConStr0([]) }, datum: "none" })], { payer: wallet })
+        .then(submit),
+    ).rejects.toThrow();
+
+    const client = new TreasuryClient(dao, address);
+    const me = resolvePaymentKeyHash(address);
+    await submit(await client.lock(100n));
+    await submit(await client.lock(600n));
+    const [small, big] = (await client.positions(me)).sort((a, b) => (a.stake < b.stake ? -1 : 1));
+    expect([small!.stake, big!.stake]).toEqual([100n, 600n]);
+
+    const recipient = new MeshWallet({ networkId: 0, fetcher: provider, key: { type: "mnemonic", words: MeshWallet.brew() as string[] } });
+    await recipient.init();
+    const to = resolvePaymentKeyHash(await recipient.getChangeAddress());
+    const terms = { to, lovelace: 2_000_000n };
+    const { built, proposalId } = await client.proposePayout(small!, to, terms.lovelace);
+    await submit(built);
+    let view = await dao.proposal(proposalId);
+    expect(view.recognised).toBe(true);
+    expect(view.options.map((o) => o.meaning)).toEqual(["keep the treasury", `pay 2000000 lovelace to key ${to}`]);
+
+    const steps: string[] = [];
+    const next = async () => {
+      const s = await client.advance(proposalId, terms, await chainTime(provider));
+      if (s) {
+        await submit(s.built);
+        steps.push(s.step);
+      }
+      return s;
+    };
+    await next(); // accept
+    await submit(await client.vote((await client.positions(me)).find((p) => p.stake === 600n)!, proposalId, 1));
+    view = await dao.proposal(proposalId);
+    await waitUntil(provider, view.votingEnd + 2_000);
+    await next(); // endVoting
+    await next(); // tally
+    view = await dao.proposal(proposalId);
+    expect(view.datum.status).toEqual({ kind: "Tally", votes: [0n, 600n] });
+    await waitUntil(provider, view.tallyEnd + 2_000);
+    const toAddress = serializeAddressObj(pubKeyAddress(to), 0);
+    await next(); // execute: the payout
+    expect(steps).toEqual(["accept", "endVoting", "tally", "execute"]);
+    const got = (await provider.fetchAddressUTxOs(toAddress)).reduce((a, u) => a + amountOf(u, "lovelace"), 0n);
+    expect(got).toBe(2_000_000n);
+    const after = (await dao.treasury()).assets;
+    expect(after.lovelace).toBe(before.lovelace! - 2_000_000n);
+    expect(after[deployment.tokens.tUSD]).toBe(30_000n);
+    expect(await dao.proposals()).toHaveLength(0);
+    console.log(`[dao] treasury ${dao.treasuryAddress}: ${before.lovelace} -> ${after.lovelace} lovelace; steps ${steps.join(", ")}`);
+  }, 1_800_000);
 });

@@ -233,3 +233,10 @@ Each design decision or ambiguity, with the options, the recommendation, and its
 
 - **Decision:** no new validator. A launch is one-sided deposits of the new token into bins above the price (a sale ladder, INVARIANTS H-5); the team locks the share tokens it gets in the contracts library's linear vesting, beneficiary and locker both the team's key, so the liquidity can only leave on the stated schedule. SDK: `buildShareLock`, `shareLocks`; demo client `demo-client/launch.ts` (public exports only).
 - **Limit:** the vesting script lets the beneficiary claim what has vested and lets the locker recover the rest after `recoveryTime` (set to the end); a buyer must read the schedule, which `Launch.verify` shows.
+
+## D-42 Protocol treasury governed by the library DAO (13 Dec 2026)
+
+- **Conflict found:** the project description's treasury uses the contracts library's DAO module, which needs a staked governance token; the build prompt lists "a governance or reward token" as out of scope, always.
+- **Options put to the user:** a library smart wallet held by the team (recommended, no token); the full DAO with a TESTNET FIXTURE governance token; the deploying key as now.
+- **Decision (the user's: "Full DAO"):** tGOV, a TESTNET FIXTURE minted by the deploy, staked in the library DAO; `fee_to` is this repo's `treasury` script; payouts through `treasury_payout` and `treasury_keep` effects. Design in DESIGN §17, invariants T-1 to T-4.
+- **Changed:** new `on-chain/validators/treasury.ak` (20 tests), `off-chain/src/bintide/dao.ts`, `demo-client/treasury.ts`, demo deploy (mints tGOV, launches the DAO, sends the fee to the treasury).
