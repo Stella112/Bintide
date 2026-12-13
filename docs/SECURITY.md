@@ -83,7 +83,7 @@ All tests are in `on-chain/validators/observation.ak`; the devnet path is `e2e_o
 | A buyer cannot inflate the entry (hold) value (V-11) | **Passing:** `entry_inflated_rejected` |
 | Underwriter shares only with matching capital, rounded down (V-10) | **Passing:** `underwriter_deposit_shares_rounded_down`, `underwriter_first_deposit_locks_shares`, `underwriter_mint_without_deposit_rejected` |
 | The observation the divergence rule reads may be old | **Known limit** (DESIGN §13.5): its age is not checked on chain; the SDK shows it |
-| Total cover capped per term | **Open** (D-34): capped per pair only |
+| Total cover capped per term (V-12, D-38) | **Passing:** `per_term_cap_exceeded_rejected`, `per_term_cap_sold_must_be_recorded`, `per_term_cap_new_period_starts_from_zero`, `per_term_cap_first_sale_of_period_accepted` |
 | Two competing swaps on one bin: exactly one lands, the SDK rebuilds the other | **Passing:** devnet `e2e_competing_swaps_rebuild`. The second transaction built on the old state is rejected by the ledger; `buildSwap` refuses the stale quote; `executeSwap` rebuilds it and it lands with the quoted output. |
 | Dust bins cannot stop a swap from being built within the limits, or the SDK says why | **Partly open.** Anyone can add an empty bin (paying its 2 ADA rent, kept by the bin for good), and a swap must step through every existing bin, so empty bins use up the 20-bin cap. A swap is never blocked: a long move takes several transactions, and the SDK quote reports `the swap needs more than 20 bins`. There is no test of this report yet. |
 
