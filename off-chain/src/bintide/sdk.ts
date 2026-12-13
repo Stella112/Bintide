@@ -1183,7 +1183,7 @@ export class BinTide {
     const [u] = await this.options.provider.fetchUTxOs(utxo.txHash, utxo.outputIndex);
     if (!u?.output.plutusData) throw new Error("that vesting output is not on chain");
     const validFrom = await chainTime(this.options.provider);
-    return this.vestingBuilder().build(claimParts({ vestingUtxo: u, datum: decodeVesting(u.output.plutusData), validFrom }), { payer });
+    return this.vestingBuilder().build(claimParts({ vestingUtxo: u, datum: decodeVesting(u.output.plutusData), validFrom, minUtxoLovelace: 2_000_000n }), { payer });
   }
 
   /** A ladder of sell limit orders for released tokens; place each with quoteDeposit and buildLimitOrder. */
