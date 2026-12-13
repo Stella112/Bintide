@@ -26,6 +26,7 @@ import { createApiServer } from "../api/server.js";
 import { type AddressInfo } from "node:net";
 import { PredictionMarket } from "../../demo-client/market.js";
 import { Lender } from "../../demo-client/lender.js";
+import { Launch } from "../../demo-client/launch.js";
 import { EventHub } from "../api/events.js";
 import { chainTime } from "../settings.js";
 import { BinTideCover, DEMO_COVER } from "./cover.js";
@@ -1246,4 +1247,60 @@ const DEMO_MAX_BINS = 20;
     },
     5_400_000,
   );
+
+  // INVARIANTS E-14 (e2e_launch_client, D-41): on the demo deployment, the
+  // launch client (public SDK exports only) puts a tYES sale ladder in two bins
+  // above the price, locks the shares it got in the contracts library's linear
+  // vesting for 30 days, and a buyer's check finds the lock with every share
+  // still locked; the team's wallet no longer holds those shares.
+  it("e2e_launch_client: a sale ladder whose shares are locked in vesting", async () => {
+    const provider = new YaciProvider(indexerUrl, adminUrl);
+    const words = MeshWallet.brew() as string[];
+    const wallet = new MeshWallet({ networkId: 0, fetcher: provider, submitter: provider, key: { type: "mnemonic", words } });
+    await wallet.init();
+    const address = await wallet.getChangeAddress();
+    for (const ada of ["10", "10000", "10000"]) await topup(provider, address, ada);
+    await poll(() => provider.fetchAddressUTxOs(address), (u) => u.length >= 3, FUNDING_WAIT_S);
+    const network = await resolveNetwork(
+      { network: "preprod", networkId: 0, provider: { kind: "yaci", url: indexerUrl, adminUrl }, mnemonic: words },
+      provider,
+    );
+    const submit = async (b: BuiltTx) => {
+      await b.sign();
+      await b.submit();
+      await waitForTx(provider, b.txHash, address);
+      return b.txHash;
+    };
+    const { pools } = await deployDemo({ provider, network, wallet, address, submit, feedKey: generateFeedKey(), graceMs: 3_600_000n }, "devnet");
+    const sdk = new BinTide({ provider, network, wallet, pools });
+    const yes = (await sdk.discoverPools()).find((p) => p.name === "tYES/tUSD")!;
+    const launch = await Launch.open(sdk, yes.pair);
+
+    // 30 tYES over bins 1 and 2 (the active bin is 0).
+    const plan = await launch.plan(30_000_000n, [1, 2]);
+    expect(plan.ladder.map((l) => [l.index, l.amount])).toEqual([[1, 15_000_000n], [2, 15_000_000n]]);
+    const shareUnit = (i: number) => yes.poolId + shareName(i);
+    const held = async (i: number) => (await provider.fetchAddressUTxOs(address)).reduce((a, u) => a + amountOf(u, shareUnit(i)), 0n);
+    const before = { 1: await held(1), 2: await held(2) };
+    const minted: { index: number; shares: bigint }[] = [];
+    for (const step of await launch.buildLadder(plan, address)) {
+      await submit(step.built);
+      minted.push({ index: step.index, shares: step.shares });
+    }
+    expect(await held(1)).toBe(before[1] + minted[0]!.shares);
+
+    const start = await chainTime(provider);
+    await submit(await launch.buildLock(minted, address, start, 30));
+    expect(await held(1)).toBe(before[1]);
+    expect(await held(2)).toBe(before[2]);
+
+    const team = resolvePaymentKeyHash(address);
+    const locks = await launch.verify(team, start);
+    expect(locks).toHaveLength(1);
+    expect(locks[0]!.endTime - locks[0]!.startTime).toBe(30 * 86_400_000);
+    expect(locks[0]!.bins.map((b) => [b.index, b.total, b.stillLocked])).toEqual(
+      minted.map((m) => [m.index, m.shares, m.shares]),
+    );
+    console.log(`[launch] raises up to ${plan.raises} tUSD units; locked ${JSON.stringify(minted, (_k, v) => (typeof v === "bigint" ? v.toString() : v))}`);
+  }, 900_000);
 });

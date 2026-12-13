@@ -21,7 +21,8 @@ import { chainTime } from "../settings.js";
 import { bitIsSet, depositShares, ladderPrice, PRICE_SCALE, shareName, withdrawAmounts } from "./math.js";
 import { BinTideObservation, type Observation, type ObservationParams } from "./observation.js";
 import { BinTideCover, decodeFeed, DEMO_COVER, type CoverParams, type CoverPoolView, type CoverQuote, type PolicyDatum } from "./cover.js";
-import { addWitnesses, deserializeAddress, pubKeyAddress, serializeAddressObj } from "@meshsdk/core";
+import { addWitnesses, deserializeAddress, deserializeDatum, pubKeyAddress, serializeAddressObj, TxBuilder } from "@meshsdk/core";
+import { lockParts, requiredRemainder, vestingScript, type VestingDatum } from "@contracts-library/meshjs";
 import { alertsFor, flatOutput, flatPoolLike, impactBps, planRebalance, type Alert, type AlertLimits, type RebalancePlan } from "./risk.js";
 import {
   amountOf,
@@ -306,6 +307,17 @@ const plans = new WeakMap<SwapQuoteView, { state: PoolState; swap: SwapQuote }>(
 const refOf = (u: UTxO): OutRef => ({ txHash: u.input.txHash, outputIndex: u.input.outputIndex });
 const same = (a: OutRef, b: OutRef) => a.txHash === b.txHash && a.outputIndex === b.outputIndex;
 const bps = (ratio: number) => Math.round(ratio * 10_000);
+
+/** Share tokens locked in the contracts library's linear vesting (D-41). */
+export type ShareLock = {
+  utxo: OutRef;
+  /** Key hash that receives the shares as they vest (and may recover them after `recoveryTime`). */
+  beneficiary: string;
+  bins: { index: number; total: bigint; stillLocked: bigint }[];
+  startTime: number;
+  endTime: number;
+  recoveryTime: number;
+};
 
 export class BinTide {
   private readonly entries: Entry[];
@@ -936,6 +948,72 @@ export class BinTide {
     return this.buildSwap(quote, payer, { address: recipient, value: { [unit]: quote.amountOut } });
   }
 
+  // ------------------------------------------------- share locks (D-41)
+
+  /**
+   * Lock share tokens of `pair`'s bins in the contracts library's linear
+   * vesting: they release to `beneficiary` (default: the payer's key) from
+   * `startTime` to `endTime` (POSIX ms), so the liquidity behind them cannot
+   * be withdrawn early; a launch's team uses it to show it cannot pull its
+   * liquidity at once. The locker is the beneficiary too, so nobody else can
+   * ever take the shares; whatever is unclaimed can be recovered by them only
+   * after `endTime`.
+   */
+  async buildShareLock(
+    args: { pair: Pair; shares: { index: number; shares: bigint }[]; startTime: number; endTime: number; beneficiary?: string },
+    payer: string,
+  ): Promise<BuiltTx> {
+    const { e } = await this.resolve(args.pair);
+    if (args.endTime <= args.startTime) throw new Error("the lock must end after it starts");
+    if (!args.shares.length || args.shares.some((s) => s.shares <= 0n)) throw new Error("lock at least one share of each bin named");
+    const who = args.beneficiary ?? deserializeAddress(payer).pubKeyHash;
+    const datum: VestingDatum = {
+      beneficiary: { kind: "key", hash: who },
+      locker: { kind: "key", hash: who },
+      vesting: [...args.shares]
+        .sort((a, b) => (shareName(a.index) < shareName(b.index) ? -1 : 1))
+        .map((s) => ({ policyId: e.pool.poolId, assetName: shareName(s.index), total: s.shares })),
+      startTime: args.startTime,
+      endTime: args.endTime,
+      recoveryTime: args.endTime + 1,
+    };
+    const networkId = e.pool.address.startsWith("addr_test") ? 0 : 1;
+    const builder = new TxBuilder({ network: this.options.network, provider: this.options.provider });
+    return builder.build(lockParts({ datum, networkId, minUtxoLovelace: 2_000_000n }), { payer });
+  }
+
+  /** Every share lock holding `pair`'s share tokens, with what is still locked now. */
+  async shareLocks(pair: Pair | string, now?: number): Promise<ShareLock[]> {
+    const { e } = await this.resolve(pair);
+    const address = new TxBuilder({ network: this.options.network, provider: this.options.provider }).scriptAddress(vestingScript());
+    const t = now ?? (await chainTime(this.options.provider));
+    const out: ShareLock[] = [];
+    for (const u of await this.options.provider.fetchAddressUTxOs(address)) {
+      if (!u.output.plutusData || !u.output.amount.some((a) => a.unit.startsWith(e.pool.poolId))) continue;
+      let d: VestingDatum;
+      try {
+        d = decodeVesting(u.output.plutusData);
+      } catch {
+        continue;
+      }
+      if (!d.vesting.every((v) => v.policyId === e.pool.poolId)) continue;
+      const left = requiredRemainder(d, t);
+      out.push({
+        utxo: refOf(u),
+        beneficiary: d.beneficiary.hash,
+        bins: d.vesting.map((v) => ({
+          index: shareIndex(v.assetName),
+          total: v.total,
+          stillLocked: left.find((l) => l.assetName === v.assetName)?.total ?? 0n,
+        })),
+        startTime: d.startTime,
+        endTime: d.endTime,
+        recoveryTime: d.recoveryTime,
+      });
+    }
+    return out;
+  }
+
   // ---------------------------------------------------------- 5. cover
 
   private coverOf(e: Entry): BinTideCover {
@@ -1051,4 +1129,25 @@ export function splitPositionId(id: string): [string, string] {
   const i = id.indexOf(":");
   if (i !== 56) throw new Error(`a position id is "<56-hex pool id>:<owner address>", got "${id}"`);
   return [id.slice(0, i), id.slice(i + 1)];
+}
+
+type J = any; // eslint-disable-line @typescript-eslint/no-explicit-any
+
+/** A vesting datum read back: Constr 0 [beneficiary, locker, [Constr 0 [policy, name, total]], start, end, recovery]. */
+function decodeVesting(cbor: string): VestingDatum {
+  const j: J = deserializeDatum(cbor);
+  const cred = (c: J) => ({ kind: Number(c.constructor) === 0 ? ("key" as const) : ("script" as const), hash: c.fields[0].bytes as string });
+  return {
+    beneficiary: cred(j.fields[0]),
+    locker: cred(j.fields[1]),
+    vesting: j.fields[2].list.map((a: J) => ({ policyId: a.fields[0].bytes, assetName: a.fields[1].bytes, total: BigInt(a.fields[2].int) })),
+    startTime: Number(j.fields[3].int),
+    endTime: Number(j.fields[4].int),
+    recoveryTime: Number(j.fields[5].int),
+  };
+}
+
+/** The bin index in a share token's name ("02" ++ be16(index + 32768)). */
+function shareIndex(name: string): number {
+  return parseInt(name.slice(2), 16) - 32768;
 }

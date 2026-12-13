@@ -228,3 +228,8 @@ Each design decision or ambiguity, with the options, the recommendation, and its
 - **Why the pool state stays unstaked:** `pool_policy` cannot know the stake script's hash (it depends on the pool id, the policy's own hash), so creation keeps P-9 and the bin address is fixed in `pool_spend`, which can take the stake hash as a parameter.
 - **Measured:** the four reference scripts together are 16,863 bytes, over the 16,384 limit, so the stake script is deployed in its own transaction.
 - **Changed:** `pool_spend` (new parameter and redeemer; existing tests pass with `None`), new `stake.ak`, `pool.ts` (bin address, sweep, delegate), SDK spent-check now reads the bin address too (found by the devnet test).
+
+## D-41 Launch client: share tokens locked in the library's vesting (13 Dec 2026)
+
+- **Decision:** no new validator. A launch is one-sided deposits of the new token into bins above the price (a sale ladder, INVARIANTS H-5); the team locks the share tokens it gets in the contracts library's linear vesting, beneficiary and locker both the team's key, so the liquidity can only leave on the stated schedule. SDK: `buildShareLock`, `shareLocks`; demo client `demo-client/launch.ts` (public exports only).
+- **Limit:** the vesting script lets the beneficiary claim what has vested and lets the locker recover the rest after `recoveryTime` (set to the end); a buyer must read the schedule, which `Launch.verify` shows.
