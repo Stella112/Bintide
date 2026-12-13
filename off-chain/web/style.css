@@ -93,3 +93,9 @@ details.advanced { margin-top: 22px; }
 nav button.minor { font-size: 13px; }
 nav button.minor:first-of-type { margin-left: auto; }
 .status.ok { background: #e3f1e8; border-radius: 8px; padding: 10px 12px; }
+
+/* The app is a tool: a dark bar, so it is never mistaken for the overview site. */
+header { background: var(--ink); border-bottom: 0; }
+header h1, header label { color: #fff; }
+header .tag, header .muted { color: #b9cdb6; }
+header .brand a { color: #e0a526; font-size: 14px; }

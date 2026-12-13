@@ -25,7 +25,7 @@
   .grad { background:var(--teal); color:#fff; }
   @media (max-width:720px){ nav, header .dark { display:none; } }
 
-  .hero { position:relative; text-align:center; padding:90px 20px 80px; min-height:86vh; display:flex; flex-direction:column; align-items:center; justify-content:center; }
+  .hero { position:relative; text-align:center; padding:90px 20px 80px; min-height:66vh; display:flex; flex-direction:column; align-items:center; justify-content:center; }
   h1 { font-family:Fraunces, Georgia, serif; font-weight:700; font-size:clamp(42px,7vw,88px); line-height:1.02; }
   h1 em, h2 em { font-style:italic; color:var(--teal); }
   .lede { margin-top:22px; color:var(--soft); font-weight:600; max-width:520px; }
@@ -44,6 +44,9 @@
   .bin span { position:absolute; inset:auto 0 4px 0; text-align:center; font-size:10px; font-weight:800; mix-blend-mode:difference; color:#fff; }
   .out { margin-top:12px; font-weight:700; }
   .note { font-size:12px; color:var(--soft); margin-top:4px; }
+  .cta { display:flex; gap:12px; flex-wrap:wrap; justify-content:center; margin:32px 0 12px; }
+  .rev pre { background:var(--ink); color:#e9efe6; border-radius:10px; padding:10px 12px; margin-top:10px; font-size:13px; }
+  .link { font-weight:700; color:var(--blue); }
   .chips { display:flex; flex-wrap:wrap; justify-content:center; gap:8px; margin-top:16px; }
   .chips a { border:1px solid var(--line); border-radius:999px; padding:7px 14px; font-size:13px; font-weight:700; background:#fff; }
 
@@ -83,10 +86,10 @@
 <div class="progress" id="progress"></div>
 <header>
   <a class="logo" href="#top">BINTIDE</a>
-  <nav><a href="#how">How it works</a><a href="#money">Business model</a><a href="#builders">Builders</a></nav>
+  <nav><a href="#how">How it works</a><a href="#money">Business model</a><a href="docs.html">Developer docs</a></nav>
   <span class="spacer"></span>
   <a class="pill dark" href="https://github.com/Stella112/Bintide">GitHub</a>
-  <a class="pill grad" href="#try">Try it</a>
+  <a class="pill grad" href="#app">Use the app</a>
 </header>
 
 <main id="top">
@@ -101,15 +104,19 @@
     <h1>Put liquidity<br>in <em>exact bins</em></h1>
     <p class="lede">A Cardano pool where every price level is its own UTxO. Choose your prices, keep your fees, cover your position by formula.</p>
 
-    <div class="try" id="try">
-      <label for="amt"><span>Buy ADA with tUSD, walking up the bins</span><span id="amtv"></span></label>
-      <input id="amt" type="range" min="1" max="100" value="34">
-      <div class="bins" id="bins"></div>
-      <div class="out" id="out" aria-live="polite"></div>
-      <div class="note">Illustration with made-up reserves (0.30% fee, 0.5% price step). It is not a live quote.</div>
-    </div>
-    <div class="chips"><a href="#how">Swaps</a><a href="#how">Limit orders</a><a href="#how">Range Cover</a><a href="#how">Token launches</a></div>
+    <div class="cta"><a class="pill grad" href="#app">Use the app</a><a class="pill dark" href="docs.html">Read the developer docs</a></div>
+    <p class="note">You are reading the overview. It explains BinTide; it does not trade.</p>
   </div>
+
+  <section class="block" id="which">
+    <h2>Three places,<br><em>three jobs</em></h2>
+    <div class="cards">
+      <div class="rev"><span class="tag">You are here</span><h3>This website</h3><p>Explains what BinTide is and how it could earn. No wallet, no trading.</p></div>
+      <div class="rev" id="app"><span class="tag">For traders and providers</span><h3>The app</h3><p>Where you connect a wallet, swap, add liquidity and buy cover. It is not hosted: run it on your computer from the repository, then open <strong>localhost:8787</strong>.</p><pre>just build
+just frontend</pre></div>
+      <div class="rev"><span class="tag">For builders</span><h3>Developer docs</h3><p>How to add BinTide to your own app: the HTTP API, the TypeScript SDK and every endpoint.</p><p><a class="link" href="docs.html">Open the docs &rarr;</a></p></div>
+    </div>
+  </section>
 
   <section class="block" id="how">
     <h2>One pool,<br><em>many small ones</em></h2>
@@ -144,10 +151,9 @@
   </div>
 
   <div class="closing" id="builders">
-    <h2>Plug it into<br>your app.</h2>
-    <p>Discover pools, quote, build, look up positions and buy cover through one SDK and HTTP API. Run it yourself from the repository:</p>
-    <p><code>just build</code> &nbsp; <code>just test</code> &nbsp; <code>just frontend</code></p>
-    <a class="pill grad" href="https://github.com/Stella112/Bintide">Read the code</a>
+    <h2>Building something?</h2>
+    <p>Discover pools, quote, build unsigned transactions, look up positions and buy cover, from your own app.</p>
+    <a class="pill grad" href="docs.html">Read the developer docs</a>
   </div>
 </main>
 
@@ -157,26 +163,6 @@
 </footer>
 
 <script>
-  // Illustration only: five bins of made-up ADA, sold at a geometric price ladder.
-  const reserves = [30, 45, 60, 40, 55], p0 = 0.4, step = 0.005, fee = 0.003;
-  const box = document.getElementById("bins"), amt = document.getElementById("amt");
-  box.innerHTML = reserves.map((_, i) => `<div class="bin"><b></b><span>${(p0 * (1 + step) ** i).toFixed(4)}</span></div>`).join("");
-  const fills = box.querySelectorAll("b");
-  function draw() {
-    let left = Number(amt.value), ada = 0, used = 0;
-    reserves.forEach((r, i) => {
-      const price = p0 * (1 + step) ** i, cost = r * price;
-      const spent = Math.min(left * (1 - fee), cost);
-      ada += spent / price;
-      left -= spent / (1 - fee);
-      if (spent > 0) used++;
-      fills[i].style.height = (100 * (r - spent / price) / 60) + "%";
-    });
-    document.getElementById("amtv").textContent = amt.value + " tUSD";
-    document.getElementById("out").textContent = `You would get ${ada.toFixed(2)} ADA from ${used} bin${used > 1 ? "s" : ""}.` + (left > 0.01 ? ` The bins run out; ${left.toFixed(2)} tUSD is left unspent.` : "");
-  }
-  amt.addEventListener("input", draw);
-  draw();
   addEventListener("scroll", () => {
     const h = document.documentElement;
     document.getElementById("progress").style.width = (100 * h.scrollTop / (h.scrollHeight - h.clientHeight)) + "%";
