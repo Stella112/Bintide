@@ -25,6 +25,9 @@ pub type Announcement {
   pool_id: PolicyId,
   /// The output the pool was created from; its scripts derive from it.
   seed: OutputReference,
+  /// The stake operator of a staked pool, empty otherwise; a reader needs it
+  /// to derive the pool's address.
+  operator: ByteArray,
 }
 
 /// The beacon name of a pair.
@@ -98,6 +101,7 @@ fn ada_tusd() -> Announcement {
     quote: fixtures.tusd(),
     pool_id: fixtures.pool_id,
     seed: fixtures.ref(0),
+    operator: #"",
   }
 }
 
@@ -125,6 +129,11 @@ fn run(t: Transaction) -> Bool {
 
 fn good_name() -> ByteArray {
   pair_name(fixtures.ada(), fixtures.tusd())
+}
+
+// The off-chain library computes the same name (discovery.test.ts).
+test pair_name_matches_the_sdk() {
+  pair_name(fixtures.ada(), fixtures.tusd()) == #"be2294297f5b4cdce6e1a8e9b4d68fab0b62d6db7ee9e44ef1163aa7941b2f72"
 }
 
 test announce_accepted() {
