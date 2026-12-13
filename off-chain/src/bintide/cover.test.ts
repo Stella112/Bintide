@@ -2,7 +2,9 @@
 import { createPublicKey, verify } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
-import { coverValue, DAY_MS, diverged, feedMessage, payout, premium, redeemOf } from "./cover.js";
+import { deserializeAddress, serializeData } from "@meshsdk/core";
+import { vestingScriptAddress } from "@contracts-library/meshjs";
+import { coverPoolData, coverValue, DAY_MS, decodeCoverDatum, diverged, feedMessage, payout, premium, redeemOf, VESTING_HASH } from "./cover.js";
 import { generateFeedKey, signFeed } from "../fixture-feed.js";
 
 const demo = { r0: 100n, kt: 5n, ku: 1n, kw: 2n, kd: 1n };
@@ -45,5 +47,18 @@ describe("TESTNET FIXTURE feed", () => {
     expect(msg.length).toBe(2 * (28 + 16 + 16 + 8));
     const pub = createPublicKey({ key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), Buffer.from(key.publicKeyHex, "hex")]), format: "der", type: "spki" });
     expect(verify(null, Buffer.from(msg, "hex"), pub, Buffer.from(f.signature, "hex"))).toBe(true);
+  });
+});
+
+describe("streamed payouts and the per-term cap (D-38)", () => {
+  it("VESTING_HASH is the hash in the contracts library's own vesting address", () => {
+    expect(deserializeAddress(vestingScriptAddress(0)).scriptHash).toBe(VESTING_HASH);
+  });
+
+  it("the cover-pool datum round-trips with period and sold", () => {
+    const d = { totalShares: 5n, reserved: 6n, period: 7n, sold: 8n };
+    const cbor = serializeData(coverPoolData(d));
+    const u = { input: { txHash: "00".repeat(32), outputIndex: 0 }, output: { address: "", amount: [], plutusData: cbor } };
+    expect(decodeCoverDatum(u)).toEqual({ kind: "pool", ...d });
   });
 });

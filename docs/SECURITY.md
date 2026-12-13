@@ -69,6 +69,8 @@ All tests are in `on-chain/validators/observation.ak`; the devnet path is `e2e_o
 | Divergence beyond tolerance, or depth below the floor, holds the payout (V-5) | **Passing:** `divergence_holds`, `diverged_settle_rejected`, `low_depth_holds`, `held_settles_when_clear`, `held_payout_before_grace_rejected`, `held_settles_after_grace` |
 | A policy cannot be claimed twice; an expired policy follows the stated rule (V-6) | **Passing:** `settle_twice_rejected`, `settle_after_term_by_anyone_pays_owner`, `settle_before_term_by_stranger_rejected` |
 | Underwriters cannot withdraw capital backing active policies (V-7) | **Passing:** `withdraw_reserved_capital_rejected`, `withdraw_free_capital_accepted` |
+| Cover sold beyond the per-term cap, or a cover-pool datum that understates the cover sold, is rejected (V-12) | **Passing:** `per_term_cap_exceeded_rejected`, `per_term_cap_sold_must_be_recorded` |
+| A payout that must vest cannot be paid directly, redirected, sent to another script, shortened or underfunded (V-13) | **Passing:** `payout_paid_directly_when_it_must_vest_rejected`, `payout_vesting_to_someone_else_rejected`, `payout_vesting_at_another_script_rejected`, `payout_vesting_too_short_rejected`, `payout_vesting_short_of_payout_rejected` |
 | A premium below the formula, or cover beyond capacity, is rejected (V-8) | **Passing:** `premium_below_formula_rejected`, `cover_over_capacity_rejected` |
 | No underwriter or admin action, and no pause, blocks a valid payout (V-9) | **Passing:** `settle_needs_no_underwriter_signature`, `settle_while_paused_accepted` |
 | A buyer cannot inflate the entry (hold) value (V-11) | **Passing:** `entry_inflated_rejected` |

@@ -24,6 +24,7 @@ use bintide/names
 use bintide/observe
 use bintide/price_source.{PriceFeed}
 use bintide/reserves
+use contracts_library/vesting/types.{VestedAsset, VestingDatum} as vesting
 use helpers.{mock_settings_input}
 use bintide/types.{
   Active, Bin, CoverDatum, CoverDelegated, CoverMint, CoverParams, CoverPool,
@@ -143,6 +144,33 @@ fn pool_continues(own: Input, out: Output, delta: Int, datum: CoverDatum) -> Boo
   }
 }
 
+/// Streamed payout (D-38): an output at the contracts library's linear vesting
+/// script, holding at least the payout, whose datum releases exactly the
+/// payout in ADA to the owner from `now` over `vest_ms`. The owner is also the
+/// locker, so whatever is left after the schedule can only go back to them.
+fn vested(outputs: List<Output>, p: CoverParams, owner: ByteArray, pay: Int, now: Int) -> Bool {
+  let datum =
+    VestingDatum {
+      beneficiary: VerificationKey(owner),
+      locker: VerificationKey(owner),
+      vesting: [VestedAsset { policy: "", name: "", total: pay }],
+      start_time: now,
+      end_time: now + p.vest_ms,
+      recovery_time: now + p.vest_ms + 1,
+    }
+  let addr = Address { payment_credential: Script(p.vesting_hash), stake_credential: None }
+  list.any(
+    outputs,
+    fn(o) {
+      and {
+        o.address == addr,
+        o.datum == InlineDatum(datum),
+        assets.lovelace_of(o.value) >= pay,
+      }
+    },
+  )
+}
+
 validator cover(seed: OutputReference, p: CoverParams) {
   mint(redeemer: CoverMint, own_policy: PolicyId, tx: Transaction) {
     when redeemer is {
@@ -154,7 +182,7 @@ validator cover(seed: OutputReference, p: CoverParams) {
           out.address.payment_credential == Script(own_policy),
           out.address.stake_credential == None,
           out.value == ( assets.from_lovelace(pool_rent) |> assets.add(own_policy, pool_nft, 1) ),
-          cover_datum(out) == CoverPool { total_shares: 0, reserved: 0 },
+          cover_datum(out) == CoverPool { total_shares: 0, reserved: 0, period: 0, sold: 0 },
         }
       }
       CoverDelegated ->
@@ -172,7 +200,7 @@ validator cover(seed: OutputReference, p: CoverParams) {
     expect Some(own) = find_input(tx.inputs, own_ref)
     expect Script(own_hash) = own.output.address.payment_credential
     when d is {
-      CoverPool { total_shares, reserved } -> {
+      CoverPool { total_shares, reserved, period, sold } -> {
         // Only the real cover pool, holding the NFT.
         expect assets.quantity_of(own.output.value, own_hash, pool_nft) == 1
         let capital = assets.lovelace_of(own.output.value) - pool_rent
@@ -191,7 +219,7 @@ validator cover(seed: OutputReference, p: CoverParams) {
             and {
               minted > 0,
               own_mint(tx, own_hash) == [Pair(underwriter_name, minted)],
-              pool_continues(own, out, delta, CoverPool { total_shares: new_total, reserved }),
+              pool_continues(own, out, delta, CoverPool { total_shares: new_total, reserved, period, sold }),
             }
           }
           UnderwriterWithdraw { pool_out } -> {
@@ -204,7 +232,7 @@ validator cover(seed: OutputReference, p: CoverParams) {
               name == underwriter_name,
               s > 0,
               capital - paid >= reserved,
-              pool_continues(own, out, -paid, CoverPool { total_shares: total_shares - s, reserved }),
+              pool_continues(own, out, -paid, CoverPool { total_shares: total_shares - s, reserved, period, sold }),
             }
           }
           Underwrite { pool_out, policy_out } -> {
@@ -240,6 +268,20 @@ validator cover(seed: OutputReference, p: CoverParams) {
                 0
               }
             let new_reserved = reserved + cap
+            // The per-term cap: cover sold in this period, a new period
+            // starting from this purchase alone.
+            let this_period =
+              if p.period_ms > 0 {
+                now / p.period_ms
+              } else {
+                0
+              }
+            let new_sold =
+              if this_period == period {
+                sold + cap
+              } else {
+                cap
+              }
             expect capital > 0
             // V-8: at least the premium formula's result.
             let min_premium =
@@ -272,7 +314,13 @@ validator cover(seed: OutputReference, p: CoverParams) {
               premium >= min_premium,
               new_reserved <= capital + premium,
               new_reserved <= p.max_total_cover,
-              pool_continues(own, out, premium, CoverPool { total_shares, reserved: new_reserved }),
+              p.period_ms == 0 || new_sold <= p.max_cover_per_period,
+              pool_continues(
+                own,
+                out,
+                premium,
+                CoverPool { total_shares, reserved: new_reserved, period: this_period, sold: new_sold },
+              ),
             }
           }
           SettlePolicy { .. } -> {
@@ -330,17 +378,22 @@ validator cover(seed: OutputReference, p: CoverParams) {
               )
             expect Some(pool_in) =
               list.find(tx.inputs, fn(i) { assets.quantity_of(i.output.value, own_hash, pool_nft) == 1 })
-            expect CoverPool { total_shares, reserved } = cover_datum(pool_in.output)
+            expect CoverPool { total_shares, reserved, period, sold } = cover_datum(pool_in.output)
             expect Some(pool_o) = list.at(tx.outputs, pool_out)
             expect Some(to_owner) = list.at(tx.outputs, owner_out)
             and {
               // V-6: burnt, so it settles once.
               own_mint(tx, own_hash) == [Pair(name, -1)],
               // V-4: the cover pool pays exactly the formula's payout.
-              pool_continues(pool_in, pool_o, -pay, CoverPool { total_shares, reserved: reserved - cap }),
-              // The payout and the shares go to the owner.
+              pool_continues(pool_in, pool_o, -pay, CoverPool { total_shares, reserved: reserved - cap, period, sold }),
+              // The shares go to the owner; the payout too, or into vesting
+              // for the owner when it is large enough (D-38).
               to_owner.address.payment_credential == VerificationKey(owner),
-              assets.lovelace_of(to_owner.value) >= pay,
+              if p.vest_ms > 0 && pay > 0 && pay >= p.vest_min {
+                vested(tx.outputs, p, owner, pay, now)
+              } else {
+                assets.lovelace_of(to_owner.value) >= pay
+              },
               list.all(
                 positions,
                 fn(c) { assets.quantity_of(to_owner.value, p.pool_id, names.share_name(c.index)) >= c.shares },
@@ -424,8 +477,16 @@ fn params() -> CoverParams {
     divergence_bps: 500,
     depth_floor: 10_000_000,
     grace_ms: 3_600_000,
+    period_ms: 0,
+    max_cover_per_period: 0,
+    vesting_hash: vest_hash,
+    vest_ms: 0,
+    vest_min: 0,
   }
 }
+
+const vest_hash: ByteArray =
+  #"5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
 
 fn cover_address() -> Address {
   address.from_script(cover_hash)
@@ -443,7 +504,7 @@ fn cover_pool_output(capital: Int, total: Int, reserved: Int) -> Output {
   Output {
     address: cover_address(),
     value: pool_value(capital),
-    datum: InlineDatum(CoverPool { total_shares: total, reserved }),
+    datum: InlineDatum(CoverPool { total_shares: total, reserved, period: 0, sold: 0 }),
     reference_script: None,
   }
 }
@@ -508,7 +569,11 @@ fn buy_tx(pol: CoverDatum, pol_value: Assets, premium: Int, minted: Assets) -> T
     inputs: [cover_pool_input(100_000_000, 100_000_000, 0), fixtures.user_input(3)],
     reference_inputs: buy_refs(),
     outputs: [
-      cover_pool_output(100_000_000 + premium, 100_000_000, 5_000_000),
+      // The purchase is the period's first sale: sold becomes its cap.
+      Output {
+        ..cover_pool_output(100_000_000 + premium, 100_000_000, 5_000_000),
+        datum: InlineDatum(CoverPool { total_shares: 100_000_000, reserved: 5_000_000, period: 0, sold: 5_000_000 }),
+      },
       Output { ..policy_output(pol), value: pol_value },
     ],
     mint: minted,
@@ -524,7 +589,7 @@ fn run_buy(p: CoverParams, t: Tx) -> Bool {
   cover.spend(
     fixtures.seed,
     p,
-    Some(CoverPool { total_shares: 100_000_000, reserved: 0 }),
+    Some(CoverPool { total_shares: 100_000_000, reserved: 0, period: 0, sold: 0 }),
     Underwrite { pool_out: 0, policy_out: 1 },
     ref(60),
     t,
@@ -680,7 +745,7 @@ test payout_exact_accepted() {
     cover.spend(
       fixtures.seed,
       params(),
-      Some(CoverPool { total_shares: 100_000_000, reserved: 5_000_000 }),
+      Some(CoverPool { total_shares: 100_000_000, reserved: 5_000_000, period: 0, sold: 0 }),
       SettlePolicy { pool_out: 0, owner_out: 1, feed_ix: 2 },
       ref(60),
       good_settle(),
@@ -773,7 +838,7 @@ test settle_needs_no_underwriter_signature() {
   cover.spend(
     fixtures.seed,
     params(),
-    Some(CoverPool { total_shares: 100_000_000, reserved: 5_000_000 }),
+    Some(CoverPool { total_shares: 100_000_000, reserved: 5_000_000, period: 0, sold: 0 }),
     SettlePolicy { pool_out: 0, owner_out: 1, feed_ix: 2 },
     ref(60),
     after_term(),
@@ -857,7 +922,7 @@ fn uw_tx(capital: Int, total: Int, reserved: Int, delta: Int, new_total: Int, mi
 }
 
 fn run_uw(action: types.CoverAction, total: Int, reserved: Int, t: Tx) -> Bool {
-  cover.spend(fixtures.seed, params(), Some(CoverPool { total_shares: total, reserved }), action, ref(60), t)
+  cover.spend(fixtures.seed, params(), Some(CoverPool { total_shares: total, reserved, period: 0, sold: 0 }), action, ref(60), t)
 }
 
 test underwriter_deposit_shares_rounded_down() {
@@ -904,3 +969,132 @@ test create_cover_pool_accepted() {
 test create_cover_pool_without_seed_rejected() fail {
   cover.mint(fixtures.seed, params(), CreateCoverPool { out_ix: 0 }, cover_hash, create_tx([fixtures.user_input(3)]))
 }
+
+
+// ------------------------------------------------------ per-term cap (D-38)
+
+const day: Int = 86_400_000
+
+fn capped_params() -> CoverParams {
+  CoverParams { ..params(), period_ms: day, max_cover_per_period: 6_000_000 }
+}
+
+/// The buy transaction with the cover pool's period and sold before and after.
+fn buy_with(period_in: Int, sold_in: Int, sold_out: Int) -> (CoverDatum, Tx) {
+  let t = good_buy()
+  expect [pool_o, pol_o] = t.outputs
+  (
+    CoverPool { total_shares: 100_000_000, reserved: 0, period: period_in, sold: sold_in },
+    Tx {
+      ..t,
+      outputs: [
+        Output { ..pool_o, datum: InlineDatum(CoverPool { total_shares: 100_000_000, reserved: 5_000_000, period: t_buy / day, sold: sold_out }) },
+        pol_o,
+      ],
+    },
+  )
+}
+
+fn run_buy_from(p: CoverParams, d: CoverDatum, t: Tx) -> Bool {
+  cover.spend(fixtures.seed, p, Some(d), Underwrite { pool_out: 0, policy_out: 1 }, ref(60), t)
+}
+
+test per_term_cap_first_sale_of_period_accepted() {
+  let (d, t) = buy_with(t_buy / day, 0, 5_000_000)
+  run_buy_from(capped_params(), d, t)
+}
+
+test per_term_cap_exceeded_rejected() {
+  // 2 ADA already sold this period; 5 more would be 7 > 6.
+  let (d, t) = buy_with(t_buy / day, 2_000_000, 7_000_000)
+  !run_buy_from(capped_params(), d, t)
+}
+
+test per_term_cap_new_period_starts_from_zero() {
+  // Last period sold out; this purchase opens a new period.
+  let (d, t) = buy_with(t_buy / day - 1, 6_000_000, 5_000_000)
+  run_buy_from(capped_params(), d, t)
+}
+
+test per_term_cap_sold_must_be_recorded() {
+  // The same purchase, but the cover pool's datum understates what was sold.
+  let (d, t) = buy_with(t_buy / day, 0, 0)
+  !run_buy_from(capped_params(), d, t)
+}
+
+// ---------------------------------------------- streamed payouts (D-38)
+
+const vest_ms: Int = 30 * 86_400_000
+
+fn vesting_params() -> CoverParams {
+  CoverParams { ..params(), vest_ms, vest_min: 1_000_000 }
+}
+
+fn vesting_output(pay: Int, owner: ByteArray, start: Int, length: Int, hash: ByteArray) -> Output {
+  Output {
+    address: address.from_script(hash),
+    value: assets.from_lovelace(pay),
+    datum: InlineDatum(
+      VestingDatum {
+        beneficiary: VerificationKey(owner),
+        locker: VerificationKey(owner),
+        vesting: [VestedAsset { policy: "", name: "", total: pay }],
+        start_time: start,
+        end_time: start + length,
+        recovery_time: start + length + 1,
+      },
+    ),
+    reference_script: None,
+  }
+}
+
+/// The good settlement, with the payout sent to vesting: the owner gets the
+/// shares (and the minimum ADA), the vesting output gets the payout.
+fn vested_settle(v: Output) -> Tx {
+  let t = good_settle()
+  expect [pool_o, _] = t.outputs
+  Tx { ..t, outputs: [pool_o, owner_output(0, True), v] }
+}
+
+fn run_vested(t: Tx) -> Bool {
+  cover.spend(fixtures.seed, vesting_params(), Some(active()), SettlePolicy { pool_out: 0, owner_out: 1, feed_ix: 2 }, ref(70), t)
+}
+
+test payout_streamed_through_vesting_accepted() {
+  run_vested(vested_settle(vesting_output(expected_pay, user_key, t_settle, vest_ms, vest_hash)))
+}
+
+test payout_paid_directly_when_it_must_vest_rejected() {
+  // The pre-vesting settlement: the payout in the owner's output.
+  !run_vested(good_settle())
+}
+
+test payout_vesting_too_short_rejected() {
+  !run_vested(vested_settle(vesting_output(expected_pay, user_key, t_settle, vest_ms - 1, vest_hash)))
+}
+
+test payout_vesting_to_someone_else_rejected() {
+  !run_vested(vested_settle(vesting_output(expected_pay, #"99999999999999999999999999999999999999999999999999999999", t_settle, vest_ms, vest_hash)))
+}
+
+test payout_vesting_at_another_script_rejected() {
+  !run_vested(vested_settle(vesting_output(expected_pay, user_key, t_settle, vest_ms, #"5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f")))
+}
+
+test payout_vesting_short_of_payout_rejected() {
+  let v = vesting_output(expected_pay, user_key, t_settle, vest_ms, vest_hash)
+  !run_vested(vested_settle(Output { ..v, value: assets.from_lovelace(expected_pay - 1) }))
+}
+
+test payout_below_vest_min_paid_directly() {
+  // Under the minimum, the payout goes straight to the owner, as before.
+  cover.spend(
+    fixtures.seed,
+    CoverParams { ..vesting_params(), vest_min: expected_pay + 1 },
+    Some(active()),
+    SettlePolicy { pool_out: 0, owner_out: 1, feed_ix: 2 },
+    ref(70),
+    good_settle(),
+  )
+}
+

@@ -35,6 +35,7 @@ import {
   type UTxO,
 } from "@meshsdk/core";
 
+import { vestingDatumToData, vestingScript } from "@contracts-library/meshjs";
 import { chainTime } from "../settings.js";
 import { findValidator, LANGUAGE_VERSION } from "../contract.js";
 import { bundledBlueprint } from "../blueprint.generated.js";
@@ -73,7 +74,21 @@ export type CoverParams = {
   divergenceBps: bigint;
   depthFloor: bigint;
   graceMs: bigint;
+  /** Per-term cap: at most `maxCoverPerPeriod` sold in each `periodMs` (0: none). */
+  periodMs: bigint;
+  maxCoverPerPeriod: bigint;
+  /** Streamed payouts (D-38): a payout of at least `vestMin` vests over `vestMs` (0: paid directly). */
+  vestMs: bigint;
+  vestMin: bigint;
+  /** The contracts library's linear vesting script hash; defaults to the installed one. */
+  vestingHash?: string;
 };
+
+/** Lovelace a streamed-payout output holds at least (its minimum ADA, with margin). */
+export const VESTING_MIN_LOVELACE = 2_000_000n;
+
+/** The contracts library's linear vesting script hash (it takes no parameters). */
+export const VESTING_HASH: string = resolveScriptHash(vestingScript().code, vestingScript().version);
 
 /** The demo values (DESIGN §13, decisions D-31 to D-33); grace is 1 h for tests. */
 export const DEMO_COVER = {
@@ -88,6 +103,10 @@ export const DEMO_COVER = {
   divergenceBps: 500n,
   depthFloor: 10_000_000n,
   graceMs: 3_600_000n,
+  periodMs: 7n * 86_400_000n,
+  maxCoverPerPeriod: 500_000_000n,
+  vestMs: 7n * 86_400_000n,
+  vestMin: 100_000_000n,
 } as const;
 
 // ------------------------------------------------------------------ math
@@ -193,6 +212,11 @@ export function coverScript(seed: OutRef, p: CoverParams): { code: string; hash:
         integer(p.divergenceBps),
         integer(p.depthFloor),
         integer(p.graceMs),
+        integer(p.periodMs),
+        integer(p.maxCoverPerPeriod),
+        byteString(p.vestingHash ?? VESTING_HASH),
+        integer(p.vestMs),
+        integer(p.vestMin),
       ]),
     ],
     "JSON",
@@ -209,7 +233,7 @@ export function policyName(poolRef: OutRef): string {
 
 export type CoveredBin = { index: number; shares: bigint };
 export type PolicyState = { kind: "active" } | { kind: "held"; since: bigint };
-export type CoverPoolDatum = { totalShares: bigint; reserved: bigint };
+export type CoverPoolDatum = { totalShares: bigint; reserved: bigint; period: bigint; sold: bigint };
 export type PolicyDatum = {
   owner: string;
   positions: CoveredBin[];
@@ -225,7 +249,7 @@ export type PolicyDatum = {
 };
 
 export function coverPoolData(d: CoverPoolDatum): Data {
-  return mConStr0([d.totalShares, d.reserved]);
+  return mConStr0([d.totalShares, d.reserved, d.period, d.sold]);
 }
 
 export function policyData(d: PolicyDatum): Data {
@@ -250,7 +274,7 @@ export function decodeCoverDatum(u: UTxO): ({ kind: "pool" } & CoverPoolDatum) |
   const j: J = deserializeDatum(u.output.plutusData!);
   const f = j.fields;
   const n = (x: J) => BigInt(x.int);
-  if (Number(j.constructor) === 0) return { kind: "pool", totalShares: n(f[0]), reserved: n(f[1]) };
+  if (Number(j.constructor) === 0) return { kind: "pool", totalShares: n(f[0]), reserved: n(f[1]), period: n(f[2]), sold: n(f[3]) };
   const st = f[10];
   return {
     kind: "policy",
@@ -329,6 +353,13 @@ export type CoverPoolView = {
   maxTotalCover: bigint;
   /** Lovelace an underwriter could withdraw now. */
   withdrawable: bigint;
+  /** Per-term cap: cover left for sale in the current period (null: no per-term cap). */
+  periodLeft: bigint | null;
+  maxCoverPerPeriod: bigint;
+  periodMs: bigint;
+  /** Payouts of at least `vestMin` vest over `vestMs` (0: paid directly). */
+  vestMs: bigint;
+  vestMin: bigint;
 };
 
 export type SettlementQuote = {
@@ -388,11 +419,11 @@ export class BinTideCover {
     if (!utxo) throw new Error("cover pool not found on chain");
     const d = decodeCoverDatum(utxo);
     if (d.kind !== "pool") throw new Error("cover pool datum is not a CoverPool");
-    return { utxo, datum: { totalShares: d.totalShares, reserved: d.reserved }, capital: amountOf(utxo, "lovelace") - COVER_POOL_RENT };
+    return { utxo, datum: { totalShares: d.totalShares, reserved: d.reserved, period: d.period, sold: d.sold }, capital: amountOf(utxo, "lovelace") - COVER_POOL_RENT };
   }
 
   async poolView(): Promise<CoverPoolView> {
-    const { datum, capital } = await this.fetchPool();
+    const [{ datum, capital }, now] = await Promise.all([this.fetchPool(), chainTime(this.input.provider)]);
     const free = capital - datum.reserved;
     return {
       capital,
@@ -402,6 +433,11 @@ export class BinTideCover {
       totalShares: datum.totalShares,
       maxTotalCover: this.params.maxTotalCover,
       withdrawable: free > 0n ? free : 0n,
+      periodLeft: this.periodLeft(datum, now),
+      maxCoverPerPeriod: this.params.maxCoverPerPeriod,
+      periodMs: this.params.periodMs,
+      vestMs: this.params.vestMs,
+      vestMin: this.params.vestMin,
     };
   }
 
@@ -494,6 +530,8 @@ export class BinTideCover {
     }
     if (newReserved > cp.capital + q.premium) failures.push("the cover pool does not have the capacity for this cap");
     if (newReserved > this.params.maxTotalCover) failures.push("the cover pool's total cover cap would be exceeded");
+    const left = this.periodLeft(cp.datum, from);
+    if (left !== null && args.cap > left) failures.push(`only ${left} lovelace of cover is left for sale this period`);
     if (failures.length) {
       q.fillable = false;
       q.failure = failures.join("; ");
@@ -538,7 +576,7 @@ export class BinTideCover {
         output({
           address: this.address,
           value: { lovelace: COVER_POOL_RENT, [this.poolUnit]: 1n },
-          datum: { type: "inline", data: coverPoolData({ totalShares: 0n, reserved: 0n }) },
+          datum: { type: "inline", data: coverPoolData({ totalShares: 0n, reserved: 0n, period: 0n, sold: 0n }) },
           label: "coverPool",
         }),
       ],
@@ -548,6 +586,30 @@ export class BinTideCover {
 
   private poolSpend(utxo: UTxO, redeemer: (tx: { output: (l: string) => number; referenceInput: (r: OutRef) => number }) => Data) {
     return spend.plutus({ utxo, script: this.plutus, redeemer: { data: redeemer as never }, label: "coverPoolIn" });
+  }
+
+  /** The vesting script's address (no stake credential), as the contract requires. */
+  get vestingAddress(): string {
+    return this.builder.scriptAddress(vestingScript());
+  }
+
+  /** A streamed payout: `pay` lovelace at the vesting script, releasing to the owner from `now` over vestMs. */
+  private vestingOut(owner: string, pay: bigint, now: number) {
+    const end = now + Number(this.params.vestMs);
+    const datum = vestingDatumToData({
+      beneficiary: { kind: "key", hash: owner },
+      locker: { kind: "key", hash: owner },
+      vesting: [{ policyId: "", assetName: "", total: pay }],
+      startTime: now,
+      endTime: end,
+      recoveryTime: end + 1,
+    });
+    // The contract requires at least `pay`. A small payout is below the
+    // output's minimum ADA (about 1.4 ADA with this datum, measured on
+    // devnet), so the payer tops it up to VESTING_MIN_LOVELACE; the extra
+    // vests to the owner as well.
+    const lovelace = pay > VESTING_MIN_LOVELACE ? pay : VESTING_MIN_LOVELACE;
+    return output({ address: this.vestingAddress, value: { lovelace }, datum: { type: "inline", data: datum }, label: "vesting" });
   }
 
   private poolOut(utxo: UTxO, delta: bigint, datum: CoverPoolDatum) {
@@ -566,7 +628,7 @@ export class BinTideCover {
       [
         this.poolSpend(cp.utxo, (tx) => R.deposit(tx.output("coverPool"))),
         mint.plutus({ script: this.plutus, redeemer: { data: R.delegated() }, assets: { [UNDERWRITER_NAME]: minted } }),
-        this.poolOut(cp.utxo, lovelace, { totalShares: totalShares === 0n ? lovelace : totalShares + minted, reserved }),
+        this.poolOut(cp.utxo, lovelace, { ...cp.datum, totalShares: totalShares === 0n ? lovelace : totalShares + minted }),
       ],
       { payer: this.payerOf(payer) },
     );
@@ -583,7 +645,7 @@ export class BinTideCover {
       [
         this.poolSpend(cp.utxo, (tx) => R.withdraw(tx.output("coverPool"))),
         mint.plutus({ script: this.plutus, redeemer: { data: R.delegated() }, assets: { [UNDERWRITER_NAME]: -shares } }),
-        this.poolOut(cp.utxo, -paid, { totalShares: totalShares - shares, reserved }),
+        this.poolOut(cp.utxo, -paid, { ...cp.datum, totalShares: totalShares - shares }),
       ],
       { payer: this.payerOf(payer) },
     );
@@ -626,13 +688,27 @@ export class BinTideCover {
         referenceInput({ utxo: state.utxo, label: "pool" }),
         ...q.positions.map((p) => referenceInput({ utxo: bins.find((b) => b.index === p.index)!.utxo, label: `bin${p.index}` })),
         validity({ from: q.validFrom, until: q.validUntil }),
-        this.poolOut(cp.utxo, q.premium, { totalShares: cp.datum.totalShares, reserved: cp.datum.reserved + q.cap }),
+        this.poolOut(cp.utxo, q.premium, { ...cp.datum, reserved: cp.datum.reserved + q.cap, ...this.sale(cp.datum, q.validFrom, q.cap) }),
         output({ address: this.address, value: locked, datum: { type: "inline", data: policyData(datum) }, label: "policy" }),
       ],
       { payer: this.payerOf(payer) },
     );
     return { built, name, datum };
   };
+
+  /** The cover pool's period and sold after selling `cap` at `now` (the per-term cap). */
+  sale(d: CoverPoolDatum, now: number, cap: bigint): { period: bigint; sold: bigint } {
+    if (this.params.periodMs === 0n) return { period: 0n, sold: d.period === 0n ? d.sold + cap : cap };
+    const period = BigInt(now) / this.params.periodMs;
+    return { period, sold: period === d.period ? d.sold + cap : cap };
+  }
+
+  /** Cover still for sale in the period containing `now`, or null without a per-term cap. */
+  periodLeft(d: CoverPoolDatum, now: number): bigint | null {
+    if (this.params.periodMs === 0n) return null;
+    const sold = BigInt(now) / this.params.periodMs === d.period ? d.sold : 0n;
+    return this.params.maxCoverPerPeriod - sold;
+  }
 
   private window(now?: number) {
     return (async () => {
@@ -668,7 +744,9 @@ export class BinTideCover {
     const [cp, state, obs, w] = await Promise.all([this.fetchPool(), this.pool.poolState(), this.observationRef(), this.window(args.now)]);
     const bins = await this.pool.bins(state.config);
     const quote = await this.quoteSettlement(d, decodeFeed(args.feed), obs.datum);
-    const toOwner: Record<string, bigint> = { lovelace: amountOf(args.policy, "lovelace") + quote.payout };
+    // D-38: a payout of at least vestMin vests to the owner over vestMs.
+    const vests = this.params.vestMs > 0n && quote.payout >= this.params.vestMin && quote.payout > 0n;
+    const toOwner: Record<string, bigint> = { lovelace: amountOf(args.policy, "lovelace") + (vests ? 0n : quote.payout) };
     for (const p of d.positions) toOwner[this.pool.poolId + shareName(p.index)] = p.shares;
     const feedRef = refOf(args.feed);
     const redeemer = (tx: { output: (l: string) => number; referenceInput: (r: OutRef) => number }) =>
@@ -685,8 +763,9 @@ export class BinTideCover {
         referenceInput({ utxo: obs.utxo, label: "observation" }),
         validity({ from: w.from, until: w.until }),
         ...(signed ? [guard.pubKey({ keyHash: d.owner })] : []),
-        this.poolOut(cp.utxo, -quote.payout, { totalShares: cp.datum.totalShares, reserved: cp.datum.reserved - d.cap }),
+        this.poolOut(cp.utxo, -quote.payout, { ...cp.datum, reserved: cp.datum.reserved - d.cap }),
         output({ address: args.ownerAddress, value: toOwner, label: "owner" }),
+        ...(vests ? [this.vestingOut(d.owner, quote.payout, w.from)] : []),
       ],
       { payer: this.payerOf(args.payer) },
     );

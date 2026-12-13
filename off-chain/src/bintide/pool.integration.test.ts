@@ -30,7 +30,7 @@ import { chainTime } from "../settings.js";
 import { BinTideCover, DEMO_COVER } from "./cover.js";
 import { generateFeedKey, signFeed } from "../fixture-feed.js";
 import { deployDemo } from "../deploy-demo.js";
-import { core } from "@meshsdk/core";
+import { core, deserializeDatum } from "@meshsdk/core";
 
 // Devnet end-to-end test (INVARIANTS E-1): create a pool, add bins, deposit
 // (including one-sided limit orders), swap across three bins, and withdraw a
@@ -77,6 +77,15 @@ async function poll<T>(fn: () => Promise<T>, ok: (v: T) => boolean, tries = 60):
  */
 const TOPUP_DEADLINE_MS = 90_000;
 
+/**
+ * Seconds to wait for faucet funds to show in the indexer. Yaci Store can log
+ * "not at the tip after 60s" at start-up and catch up later; at the phase 7
+ * and 8 gates and in this session's reruns, a test's first funding wait (60 s)
+ * ran out while it caught up, before any BinTide transaction. Only this wait
+ * is longer: no test assertion changes.
+ */
+const FUNDING_WAIT_S = 300;
+
 async function topup(provider: YaciProvider, address: string, ada: string, tries = 6): Promise<void> {
   for (let i = 1; ; i++) {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -113,7 +122,7 @@ async function setup() {
   await topup(provider, address, "10");
   await topup(provider, address, "10000");
   await topup(provider, address, "10000");
-  await poll(() => provider.fetchAddressUTxOs(address), (u) => u.length >= 3);
+  await poll(() => provider.fetchAddressUTxOs(address), (u) => u.length >= 3, FUNDING_WAIT_S);
 
   const network = await resolveNetwork(
     { network: "preprod", networkId: 0, provider: { kind: "yaci", url: indexerUrl, adminUrl }, mnemonic: words },
@@ -762,6 +771,9 @@ const DEMO_MAX_BINS = 20;
       observationHash: obs.script.hash,
       feedKey: feedKey.publicKeyHex,
       ...DEMO_COVER,
+      // D-38: every positive payout vests to the owner over one day.
+      vestMin: 1n,
+      vestMs: 86_400_000n,
     });
     const created = await cover.create();
     log("cover pool create", created);
@@ -788,7 +800,7 @@ const DEMO_MAX_BINS = 20;
           settings: settings.ref,
           refScripts: pool.deployment.refScripts!,
           observation: obsParams,
-          cover: { seed: coverSeed, feedKey: feedKey.publicKeyHex, feedAddress: address },
+          cover: { seed: coverSeed, feedKey: feedKey.publicKeyHex, feedAddress: address, params: { vestMin: "1", vestMs: "86400000" } },
         },
       ],
     });
@@ -849,6 +861,15 @@ const DEMO_MAX_BINS = 20;
     const after = await cover.fetchPool();
     expect(after.capital).toBe(before.capital - expected);
     expect(after.datum.reserved).toBe(0n);
+    // The payout is at the contracts library's vesting script, for the owner.
+    const vesting = (await provider.fetchAddressUTxOs(cover.vestingAddress)).find((u) => u.input.txHash === settled.built.txHash)!;
+    const vd: any = deserializeDatum(vesting.output.plutusData!); // eslint-disable-line @typescript-eslint/no-explicit-any
+    // The schedule releases exactly the payout; the output holds at least it
+    // (a payout under the minimum ADA is topped up by the payer).
+    expect(BigInt(vd.fields[2].list[0].fields[2].int)).toBe(expected);
+    expect(amountOf(vesting, "lovelace")).toBe(expected > 2_000_000n ? expected : 2_000_000n);
+    expect(vd.fields[0].fields[0].bytes).toBe(q.owner);
+    expect(BigInt(vd.fields[4].int) - BigInt(vd.fields[3].int)).toBe(86_400_000n);
     expect(await cover.policies()).toEqual([]);
     const sharesBack = (await provider.fetchAddressUTxOs(address)).reduce((s, u) => s + amountOf(u, pool.poolId + shareName(0)), 0n);
     expect(sharesBack).toBe(shares);
@@ -872,7 +893,7 @@ const DEMO_MAX_BINS = 20;
     await wallet.init();
     const address = await wallet.getChangeAddress();
     for (const ada of ["10", "10000", "10000"]) await topup(provider, address, ada);
-    await poll(() => provider.fetchAddressUTxOs(address), (u) => u.length >= 3);
+    await poll(() => provider.fetchAddressUTxOs(address), (u) => u.length >= 3, FUNDING_WAIT_S);
     const network = await resolveNetwork(
       { network: "preprod", networkId: 0, provider: { kind: "yaci", url: indexerUrl, adminUrl }, mnemonic: words },
       provider,
@@ -992,7 +1013,7 @@ const DEMO_MAX_BINS = 20;
     await wallet.init();
     const address = await wallet.getChangeAddress();
     for (const ada of ["10", "10000", "10000"]) await topup(provider, address, ada);
-    await poll(() => provider.fetchAddressUTxOs(address), (u) => u.length >= 3);
+    await poll(() => provider.fetchAddressUTxOs(address), (u) => u.length >= 3, FUNDING_WAIT_S);
     const network = await resolveNetwork(
       { network: "preprod", networkId: 0, provider: { kind: "yaci", url: indexerUrl, adminUrl }, mnemonic: words },
       provider,

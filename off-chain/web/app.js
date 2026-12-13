@@ -451,7 +451,13 @@ async function loadSolvency() {
     card("Liabilities (caps of active policies)", `${fmt(c.reserved)} ADA`) +
     card("Utilisation", `${util.toFixed(2)}%`, util >= 80 ? '<strong class="error">near capacity</strong>' : "") +
     card("Available to underwrite", `${fmt(c.available)} ADA`, `total cover cap ${fmt(c.maxTotalCover)} ADA`) +
-    card("Withdrawable by underwriters now", `${fmt(c.withdrawable)} ADA`, "capital above the liabilities");
+    card("Withdrawable by underwriters now", `${fmt(c.withdrawable)} ADA`, "capital above the liabilities") +
+    (c.periodLeft == null
+      ? ""
+      : card("Cover left for sale this period", `${fmt(c.periodLeft)} ADA`, `per-term cap ${fmt(c.maxCoverPerPeriod)} ADA every ${Number(c.periodMs) / 86_400_000} days`)) +
+    (Number(c.vestMs) > 0
+      ? card("Payout streaming", `${Number(c.vestMs) / 86_400_000} days`, `payouts of ${fmt(c.vestMin)} ADA or more vest to the owner (contracts library linear vesting)`)
+      : "");
 }
 
 // -------------------------------------------------------------- checkout

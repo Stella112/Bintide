@@ -136,7 +136,9 @@ pub type PolicyState {
 /// Datums at the `cover` script address (DESIGN §13).
 pub type CoverDatum {
   /// The cover pool: underwriter capital is its lovelace less the rent.
-  CoverPool { total_shares: Int, reserved: Int }
+  /// `period` and `sold`: the sales period of the last purchase (now /
+  /// period_ms) and the cover sold in it, for the per-term cap.
+  CoverPool { total_shares: Int, reserved: Int, period: Int, sold: Int }
   Policy {
     owner: ByteArray,
     positions: List<CoveredBin>,
@@ -183,4 +185,14 @@ pub type CoverParams {
   divergence_bps: Int,
   depth_floor: Int,
   grace_ms: Int,
+  /// Per-term cap: at most `max_cover_per_period` of cover sold in each
+  /// period of `period_ms` (0: no per-term cap).
+  period_ms: Int,
+  max_cover_per_period: Int,
+  /// Streamed payouts: a payout of at least `vest_min` goes to the contracts
+  /// library's linear vesting script (`vesting_hash`), releasing to the owner
+  /// over `vest_ms` (0: paid directly, as before).
+  vesting_hash: ByteArray,
+  vest_ms: Int,
+  vest_min: Int,
 }
