@@ -209,4 +209,13 @@ pub type CoverParams {
   vesting_hash: ByteArray,
   vest_ms: Int,
   vest_min: Int,
+  /// D-54: Pyth as the price source; `None` reads the TESTNET FIXTURE feed.
+  pyth: Option<PythSource>,
+}
+
+/// Where Pyth's state is, and the ADA/USD feed id. Only for pools whose base
+/// asset is ADA; the quote asset (the tUSD TESTNET FIXTURE) counts as one dollar.
+pub type PythSource {
+  state_policy: PolicyId,
+  base_feed_id: Int,
 }

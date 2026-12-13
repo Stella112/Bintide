@@ -44,6 +44,8 @@ export type DeployContext = {
   /** Sign, submit and wait until the transaction is on chain; returns its hash. */
   submit: (b: BuiltTx) => Promise<string>;
   feedKey: FeedKey;
+  /** D-54: price the ADA/tUSD cover from Pyth; `price` is today's ADA/USD, scaled by 10^12. Left out, the TESTNET FIXTURE feed. */
+  pyth?: { statePolicy: string; baseFeedId: number; price: bigint };
   /** Cover grace period in ms (DESIGN §13: 24 h; 1 h on a devnet). */
   graceMs: bigint;
   /** D-40: the stake pool (bech32 id or key hash) the ADA/tUSD bins delegate to; left out, they are registered but not delegated. */
@@ -218,7 +220,7 @@ export async function deployDemo(ctx: DeployContext, networkName: string): Promi
     const config: PoolConfig = {
       base: ADA,
       quote: tusd,
-      basePriceNum: 400_000_000_000n, // 0.40 tUSD per ADA
+      basePriceNum: ctx.pyth?.price ?? 400_000_000_000n, // tUSD per ADA: Pyth's live price, else 0.40
       stepBps: 50n,
       feeBps: 30n,
       minIndex: -200,
@@ -247,6 +249,7 @@ export async function deployDemo(ctx: DeployContext, networkName: string): Promi
     log(`observation ${obs.address} (${obsTx})`);
 
     const coverSeed = ref(await seedUtxo(ctx));
+    const pyth = ctx.pyth ? { statePolicy: ctx.pyth.statePolicy, baseFeedId: ctx.pyth.baseFeedId } : undefined;
     const cover = new BinTideCover(wb, pool, obs, coverSeed, {
       poolId: pool.poolId,
       observationHash: obs.script.hash,
@@ -255,6 +258,7 @@ export async function deployDemo(ctx: DeployContext, networkName: string): Promi
       graceMs: ctx.graceMs,
       // D-45: underwriters' ADA stays staked; this wallet's key chooses the pool.
       stakeOperator: stake.operator,
+      ...(pyth ? { pyth } : {}),
     });
     const coverTx = await ctx.submit(await cover.create());
     if (ctx.stakePool) {
@@ -325,6 +329,7 @@ export async function deployDemo(ctx: DeployContext, networkName: string): Promi
         feedAddress: feedAt,
         params: { graceMs: ctx.graceMs.toString() },
         stakeOperator: stake.operator,
+        ...(pyth ? { pyth } : {}),
       },
       fixtures,
     });

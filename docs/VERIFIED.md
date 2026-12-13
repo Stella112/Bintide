@@ -155,3 +155,16 @@ Primary build environment: a Docker container (`ubuntu:24.04`, `--init`, 3 GB me
 ## Card gateway fees (13 Dec 2026)
 
 - Automated fetches of https://paystack.com/pricing got HTTP 403 (a bot check). After the user cleared the check in the in-app browser, the page was read on 13 Dec 2026 (Nigeria tab). It states: local card transactions "1.5% + NGN 100 capped at NGN 2,000", with the NGN 100 waived for transactions under NGN 2,500; settlement "the next working day (T+1)". Volume discounts exist, so this is the list price. The checkout pre-fills these terms (in naira; BinTide does not convert naira, which is outside this build).
+
+## Pyth Pro on Cardano (read 13 Dec 2026)
+
+| Claim | Source | Version |
+|---|---|---|
+| Latest price: `POST https://pyth-lazer.dourolabs.app/v1/latest_price`, bearer token; body `priceFeedIds`, `properties`, `formats: ["solana"]`, `channel`, `jsonBinaryEncoding`; the update is `solana.data` | https://pyth-lazer-0.dourolabs.app/docs/openapi.json ; https://docs.pyth.network/pro/use-prices-on-blockchain | read 13 Dec 2026 |
+| ADA/USD is feed 16, exponent -8, fastest channel `fixed_rate@200ms` | https://history.pyth-lazer.dourolabs.app/history/v1/symbols?query=ADA | read 13 Dec 2026 |
+| Update layout: magic `b9011a82`, signature (64), key (32), u16 LE length, payload; payload magic `75d3c793`, u64 time (us), channel, feed count, feed id (u32), property count, then properties by id (0 price i64, 4 exponent i16). State UTxO holds "Pyth State", datum field 4 is the withdraw script, whose redeemer is the list of updates | `pyth-network/pyth-lazer-cardano`: `lib/pyth/message.ak`, `lib/pyth.ak` | commit 217b591 |
+| Preprod Pyth policy `c7d51d897fdfceb7682f4a1a9ef428a027ec0582cadee158429f7e45` | `pyth-network/pyth-crosschain` `contract_manager/src/store/contracts/CardanoLazerContracts.json` | commit 2c820b6 |
+| On preprod the state UTxO carries the withdraw script `b13fcd25149dd1caacd53525f4e650aefa8dcd3ead7a8cef6c6b7ae7` (PlutusV3, 2745 bytes) as its reference script | queried through Demeter | 13 Dec 2026 |
+| The project's key is refused ADA/USD: `403 Not entitled: feed 16` | the REST call above | 13 Dec 2026 |
+| Whether Pyth's withdraw script credential is registered (needed for the withdrawal) | not checked | **UNVERIFIED** |
+

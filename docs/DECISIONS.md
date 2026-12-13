@@ -295,3 +295,9 @@ Each design decision or ambiguity, with the options, the recommendation, and its
 - **Decision:** a small launch-token feature, off chain only, on the contracts library's vesting: lock the pool's base token, show every schedule holding it (claimable, still locked, unlocking in 7 and 30 days) beside what the bids could buy now, claim what has been released, and plan a ladder of sell limit orders. No new contract.
 - **Limits:** vesting shows when supply becomes transferable. It does not stop anyone selling, promises no price, and only counts tokens locked in this vesting script. It is not offered for ADA.
 
+## D-54 Pyth as a selectable price source (13 Dec 2026)
+
+- **Decision:** a cover policy's parameters may name Pyth (`pyth: { state_policy, base_feed_id }`). Settle and hold then read the ADA/USD price from the signed update that Pyth's own withdraw script verifies in the same transaction, require it to be no older than the policy's maximum price age, and turn it into the fixture feed's units, counting the tUSD TESTNET FIXTURE as one dollar. Without it, the TESTNET FIXTURE signed feed is read, which is what devnet uses. No Aiken dependency is added.
+- **Not run on chain:** the project's Pyth key was refused ADA/USD on 13 Dec 2026 (`403 Not entitled: feed 16`), so this path is covered by unit tests over a hand-made payload only. No live signed update has been parsed. The deploy script uses Pyth only if the key returns an ADA/USD price at deploy time.
+- **Limits:** only for a pool whose base asset is ADA. A real dollar token would need its own feed.
+

@@ -17,13 +17,14 @@ use cardano/address.{Address, Inline, Script, VerificationKey}
 use cardano/assets.{Assets, PolicyId}
 use cardano/transaction.{
   InlineDatum, Input, Output, OutputReference, Transaction, Transaction as Tx,
-  find_input, placeholder,
+  Withdraw, find_input, placeholder,
 }
 use bintide/cover_math.{PremiumModel}
 use bintide/fixtures.{bin_input, bins_with, pool_input, ref, user_address, user_key}
 use bintide/names
 use bintide/observe
 use bintide/price_source.{PriceFeed}
+use bintide/pyth.{PythState}
 use bintide/reserves
 use protocol_settings.{CoverTerms}
 use contracts_library/vesting/types.{VestedAsset, VestingDatum} as vesting
@@ -35,7 +36,7 @@ use bintide/types.{
   Active, Bin, CoverDatum, CoverDelegated, CoverMint, CoverParams, CoverPool,
   CoveredBin, CreateCoverPool, Held, HoldPolicy, Observation, Policy, PoolConfig,
   PoolDatum, SettlePolicy, SweepRewards, Underwrite, UnderwriterDeposit,
-  UnderwriterWithdraw,
+  UnderwriterWithdraw, PythSource,
 }
 
 /// The cover pool's NFT, "C".
@@ -181,6 +182,23 @@ fn vested(outputs: List<Output>, p: CoverParams, owner: ByteArray, pay: Int, now
       }
     },
   )
+}
+
+/// Both assets' prices from the policy's source (D-54).
+fn prices(tx: Transaction, p: CoverParams, feed_ix: Int, now: Int) -> (Int, Int) {
+  when p.pyth is {
+    Some(source) ->
+      price_source.read_pyth(tx, source, now, p.max_price_age_ms)
+    None ->
+      price_source.read(
+        tx.reference_inputs,
+        feed_ix,
+        p.feed_key,
+        p.pool_id,
+        now,
+        p.max_price_age_ms,
+      )
+  }
 }
 
 /// The capital that may back cover: all but the held-back share.
@@ -410,7 +428,7 @@ validator cover(seed: OutputReference, p: CoverParams) {
         when redeemer is {
           SettlePolicy { pool_out, owner_out, feed_ix } -> {
             let (pb, pq) =
-              price_source.read(tx.reference_inputs, feed_ix, p.feed_key, p.pool_id, now, p.max_price_age_ms)
+              prices(tx, p, feed_ix, now)
             let condition = blocked(p, tx.reference_inputs, pb, pq)
             // V-5: settle when clear, or once a hold's grace has passed.
             expect when state is {
@@ -453,7 +471,7 @@ validator cover(seed: OutputReference, p: CoverParams) {
           }
           HoldPolicy { policy_out, feed_ix } -> {
             let (pb, pq) =
-              price_source.read(tx.reference_inputs, feed_ix, p.feed_key, p.pool_id, now, p.max_price_age_ms)
+              prices(tx, p, feed_ix, now)
             expect Some(out) = list.at(tx.outputs, policy_out)
             and {
               state == Active,
@@ -530,6 +548,7 @@ fn params() -> CoverParams {
     vesting_hash: vest_hash,
     vest_ms: 0,
     vest_min: 0,
+    pyth: None,
   }
 }
 
@@ -1292,3 +1311,54 @@ test create_cover_pool_staked_to_a_key_rejected() {
   let keyed = Address { payment_credential: Script(cover_hash), stake_credential: Some(Inline(VerificationKey(user_key))) }
   !cover.mint(fixtures.seed, params(), CreateCoverPool { out_ix: 0 }, cover_hash, Tx { ..t, outputs: [Output { ..o, address: keyed }] })
 }
+
+// ------------------------------------------------------- Pyth (D-54)
+
+const pyth_policy: ByteArray =
+  #"9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e"
+
+const pyth_withdraw: ByteArray =
+  #"8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d"
+
+fn pyth_tx(update: ByteArray, script: ByteArray) -> Transaction {
+  let state: Data = PythState { governance: Void, trusted_signers: Void, deprecated_withdraw_scripts: Void, withdraw_script: pyth_withdraw }
+  let updates: Data = [update]
+  Transaction {
+    ..placeholder,
+    reference_inputs: [
+      Input {
+        output_reference: ref(90),
+        output: Output {
+          address: address.from_script(pyth_policy),
+          value: assets.from_asset(pyth_policy, "Pyth State", 1),
+          datum: InlineDatum(state),
+          reference_script: None,
+        },
+      },
+    ],
+    redeemers: [Pair(Withdraw(Script(script)), updates)],
+  }
+}
+
+fn pyth_params() -> CoverParams {
+  CoverParams { ..params(), pyth: Some(PythSource { state_policy: pyth_policy, base_feed_id: 16 }) }
+}
+
+/// ADA/USD 0.45000000, stamped 1_000_000 ms (TESTNET FIXTURE message).
+const pyth_payload: ByteArray =
+  #"75d3c79300ca9a3b00000000030110000000020040a5ae020000000004f8ff"
+
+test pyth_price_read_from_the_verified_update() {
+  prices(pyth_tx(pyth.message(pyth_payload), pyth_withdraw), pyth_params(), 0, 1_000_000) == (1_000_000_000_000, 2_222_222_222_222)
+}
+
+test stale_pyth_price_rejected() fail {
+  prices(pyth_tx(pyth.message(pyth_payload), pyth_withdraw), pyth_params(), 0, 1_600_001) == (1_000_000_000_000, 2_222_222_222_222)
+}
+
+test pyth_update_without_pyths_own_script_rejected() fail {
+  prices(pyth_tx(pyth.message(pyth_payload), pool_hash_stub), pyth_params(), 0, 1_000_000) == (1_000_000_000_000, 2_222_222_222_222)
+}
+
+const pool_hash_stub: ByteArray =
+  #"0101010101010101010101010101010101010101010101010101010101010101"

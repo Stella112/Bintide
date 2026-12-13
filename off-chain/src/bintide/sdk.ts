@@ -23,7 +23,7 @@ import { announcements, beaconAddress } from "./discovery.js";
 import { depthGuardParts, GUARD_WINDOW_MS } from "./depth-guard.js";
 import { buySideDepth, scheduleOf, sellLadder, type UnlockSchedule } from "./unlocks.js";
 import { BinTideObservation, type Observation, type ObservationParams } from "./observation.js";
-import { BinTideCover, decodeFeed, DEMO_COVER, type CoverParams, type CoverPoolView, type CoverQuote, type PolicyDatum } from "./cover.js";
+import { BinTideCover, DEMO_COVER, type CoverParams, type CoverPoolView, type CoverQuote, type PolicyDatum } from "./cover.js";
 import { addWitnesses, deserializeAddress, deserializeDatum, pubKeyAddress, serializeAddressObj, TxBuilder } from "@meshsdk/core";
 import { claimParts, lockParts, requiredRemainder, vestingScript, type VestingDatum } from "@contracts-library/meshjs";
 import { alertsFor, flatOutput, flatPoolLike, impactBps, planRebalance, type Alert, type AlertLimits, type RebalancePlan } from "./risk.js";
@@ -91,6 +91,8 @@ export type CoverRecord = {
   feedKey: string;
   /** Where the TESTNET FIXTURE feed publishes signed prices. */
   feedAddress: string;
+  /** D-54: this cover takes Pyth prices instead of the fixture feed. */
+  pyth?: { statePolicy: string; baseFeedId: number };
   params?: Partial<Record<keyof typeof DEMO_COVER, string>>;
   /** D-45: the cover pool's stake operator; its capital is delegated and earns rewards. */
   stakeOperator?: string;
@@ -117,6 +119,8 @@ export type BinTideOptions = {
   pools: PoolRecord[];
   /** The default payer and signer; builds may name another payer (a wallet or an address). */
   wallet?: TxWallet;
+  /** D-54: signed Pyth updates (server side; see pythRest). Needed to settle Pyth-priced cover. */
+  pythUpdate?: (feedId: number) => Promise<string>;
   /**
    * D-50: also find pools from their pair beacons on chain, trusting only this
    * Settings instance (and, for staked pools, this epoch clock).
@@ -288,7 +292,7 @@ export type PriceView = {
    * settles at, as quote per base scaled by 10^12. A separate signal from the
    * pool's own price, never merged with it.
    */
-  external?: { price: bigint; timestamp: bigint; ageMs: number; label: "TESTNET FIXTURE"; divergenceBps: number };
+  external?: { price: bigint; timestamp: bigint; ageMs: number; label: "TESTNET FIXTURE" | "PYTH"; divergenceBps: number };
 };
 
 export class StaleQuoteError extends Error {
@@ -313,7 +317,7 @@ type Entry = { record: PoolRecord; pool: BinTidePool; observation?: BinTideObser
 function coverParams(poolId: string, observationHash: string, r: CoverRecord): CoverParams {
   const p = { ...DEMO_COVER } as Record<keyof typeof DEMO_COVER, bigint>;
   for (const [k, v] of Object.entries(r.params ?? {})) p[k as keyof typeof DEMO_COVER] = BigInt(v as string);
-  return { poolId, observationHash, feedKey: r.feedKey, ...p, ...(r.stakeOperator ? { stakeOperator: r.stakeOperator } : {}) };
+  return { poolId, observationHash, feedKey: r.feedKey, ...p, ...(r.stakeOperator ? { stakeOperator: r.stakeOperator } : {}), ...(r.pyth ? { pyth: r.pyth } : {}) };
 }
 
 export type SwapStats = { built: number; stale: number; rebuilt: number; failed: number };
@@ -370,7 +374,7 @@ export class BinTide {
   private readonly staleAfterMs: number;
 
   constructor(private readonly options: BinTideOptions) {
-    const input = { provider: options.provider, network: options.network, wallet: options.wallet };
+    const input = { provider: options.provider, network: options.network, wallet: options.wallet, pythUpdate: options.pythUpdate };
     this.entries = options.pools.map((record) => {
       const pool = new BinTidePool(input, { seed: record.seed, settings: record.settings, refScripts: record.refScripts, stake: record.stake, epoch: record.epoch });
       const observation = record.observation ? new BinTideObservation(input, pool, record.observation) : undefined;
@@ -551,14 +555,14 @@ export class BinTide {
     }
     if (e.cover && e.record.cover) {
       try {
-        const { feed } = await e.cover.latestFeed(e.record.cover.feedAddress);
+        const { feed } = await e.cover.currentPrice(e.record.cover.feedAddress);
         const price = (feed.basePrice * PRICE_SCALE) / feed.quotePrice;
         const ref = view.observation?.lastPrice ?? view.activePrice;
         view.external = {
           price,
           timestamp: feed.timestamp,
           ageMs: (await chainTime(this.options.provider)) - Number(feed.timestamp),
-          label: "TESTNET FIXTURE",
+          label: e.record.cover.pyth ? "PYTH" : "TESTNET FIXTURE",
           divergenceBps: Number(((price > ref ? price - ref : ref - price) * 10_000n) / ref),
         };
       } catch {
@@ -1308,13 +1312,13 @@ export class BinTide {
     const cover = this.coverOf(e);
     const policy = (await cover.policies()).find((p) => p.name === policyName);
     if (!policy) throw new Error(`policy ${policyName} not found`);
-    const { utxo: feed } = await cover.latestFeed(e.record.cover!.feedAddress);
+    const { feed: price, utxo: feed, update } = await cover.currentPrice(e.record.cover!.feedAddress);
     const pkh = policy.datum.owner;
     const ownerAddress =
       deserializeAddress(payer).pubKeyHash === pkh ? payer : serializeAddressObj(pubKeyAddress(pkh), payer.startsWith("addr_test") ? 0 : 1);
-    const q = await cover.quoteSettlement(policy.datum, decodeFeed(feed));
+    const q = await cover.quoteSettlement(policy.datum, price);
     if (q.blocked) throw new Error(`settlement is held by the divergence rule: ${q.reason}; build a hold instead`);
-    const { built, quote } = await cover.settle({ policy: policy.utxo, feed, ownerAddress, payer });
+    const { built, quote } = await cover.settle({ policy: policy.utxo, feed, update, ownerAddress, payer });
     return { built, payout: quote.payout, hold: quote.hold, redeem: quote.redeem };
   }
 
@@ -1324,8 +1328,8 @@ export class BinTide {
     const cover = this.coverOf(e);
     const policy = (await cover.policies()).find((p) => p.name === policyName);
     if (!policy) throw new Error(`policy ${policyName} not found`);
-    const { utxo: feed } = await cover.latestFeed(e.record.cover!.feedAddress);
-    return cover.hold({ policy: policy.utxo, feed, payer });
+    const { utxo: feed, update } = await cover.currentPrice(e.record.cover!.feedAddress);
+    return cover.hold({ policy: policy.utxo, feed, update, payer });
   }
 
   /**

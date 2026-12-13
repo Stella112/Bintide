@@ -4,6 +4,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 
+import { pythRest } from "../bintide/pyth.js";
 import { BinTide, type PoolRecord } from "../bintide/sdk.js";
 import { createProvider, loadEnv, resolveNetwork } from "../node.js";
 import { createApiServer } from "./server.js";
@@ -26,7 +27,9 @@ async function main() {
   const pools = loadPools();
   if (pools.length === 0) console.warn(`No pools registered: ${POOLS_FILE} is missing or empty.`);
   const port = Number(process.env.API_PORT ?? 8787);
-  createApiServer(new BinTide({ provider, network, pools })).listen(port, () => {
+  // D-54: signing Pyth-priced settlements needs the token, which stays on the server.
+  const token = process.env.PYTH_TOKEN?.trim();
+  createApiServer(new BinTide({ provider, network, pools, pythUpdate: token ? pythRest(token) : undefined })).listen(port, () => {
     console.log(`BinTide frontend and API on http://localhost:${port} (${pools.length} pool(s); OpenAPI at /openapi.json)`);
   });
 }

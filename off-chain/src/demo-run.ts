@@ -18,6 +18,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 
 import { type BuiltTx } from "@meshsdk/core";
 
+import { pythRest } from "./bintide/pyth.js";
 import { publishPrice } from "./deploy-demo.js";
 import { BinTide, type PoolRecord } from "./bintide/sdk.js";
 import { SweepNeeded } from "./bintide/pool.js";
@@ -46,7 +47,8 @@ async function main() {
   const network = await resolveNetwork(loaded.env, provider);
   const address = await wallet.getChangeAddress();
   const records = JSON.parse(readFileSync("pools.json", "utf8")) as PoolRecord[];
-  const sdk = new BinTide({ provider, network, pools: records, wallet });
+  const token = process.env.PYTH_TOKEN?.trim();
+  const sdk = new BinTide({ provider, network, pools: records, wallet, pythUpdate: token ? pythRest(token) : undefined });
   const feedKey = feedKeyFromPem(readFileSync(keyFile, "utf8"));
 
   // DEMO_RESUME=market: keep the steps already recorded in demo-run.json and
@@ -102,7 +104,7 @@ async function main() {
   const stamped = (await adaPool.bins())
     .filter((b) => b.index >= adaState.activeIndex && b.sweptEpoch > 0n)
     .sort((x, y) => x.index - y.index)[0];
-  const limitPrice = stamped ? ladderPrice(adaState.config.basePriceNum, adaState.config.stepBps, stamped.index) : 430_000_000_000n;
+  const limitPrice = stamped ? ladderPrice(adaState.config.basePriceNum, adaState.config.stepBps, stamped.index) : (adaState.config.basePriceNum * 1075n) / 1000n;
   const limitOrder = async () => {
     const q = await sdk.quoteLimitOrder({ pair: ada.pair, side: "sell", price: limitPrice, amount: 5_000_000n });
     if (!q.fillable) throw new Error(`limit order quote: ${q.failure}`);
@@ -128,7 +130,8 @@ async function main() {
   const positionId = `${ada.poolId}:${address}`;
   const observed = (await cover.observation.fetch()).datum.lastPrice;
   const publish = (b: BuiltTx) => send("publish fixture price", b, `TESTNET FIXTURE signed price ${px(observed)} tUSD per ADA (the pool's observed price)`);
-  await publishPrice({ provider, submit: publish, address, feedKey }, cover, observed);
+  // D-54: Pyth-priced cover needs no published price; settlement carries Pyth's update.
+  if (!cover.params.pyth) await publishPrice({ provider, submit: publish, address, feedKey }, cover, observed);
   const week = 7n * 86_400_000n;
   const q1 = await sdk.quoteCover(positionId, week, 5_000_000n, { bins: [0, 1, 2], coverBps: 8_000n });
   if (!q1.fillable) throw new Error(`cover quote: ${q1.failure}`);

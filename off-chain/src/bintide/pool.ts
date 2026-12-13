@@ -399,6 +399,8 @@ function feeOf(dIn: bigint, feeBps: bigint) {
 export type BinTideProvider = ChainAccess;
 
 export type BinTideInput = {
+  /** D-54: where signed Pyth updates come from, for cover that takes Pyth prices. */
+  pythUpdate?: (feedId: number) => Promise<string>;
   provider: BinTideProvider;
   network: NetworkInput;
   /** The default payer of every build; a build may name another (a wallet or an address). */

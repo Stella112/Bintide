@@ -11,6 +11,7 @@ import {
   applyParamsToScript,
   byteString,
   conStr0,
+  conStr1,
   core,
   deserializeAddress,
   deserializeDatum,
@@ -40,6 +41,7 @@ import {
 } from "@meshsdk/core";
 
 import { vestingDatumToData, vestingScript } from "@contracts-library/meshjs";
+import { parsePythUpdate, pythParts, pythState, type PythParams } from "./pyth.js";
 import { chainTime, decodeSettings, type CoverTerms } from "../settings.js";
 import { findSettingsUtxo, findValidator, LANGUAGE_VERSION } from "../contract.js";
 import { bundledBlueprint } from "../blueprint.generated.js";
@@ -83,6 +85,8 @@ export type CoverParams = {
   vestMin: bigint;
   /** The contracts library's linear vesting script hash; defaults to the installed one. */
   vestingHash?: string;
+  /** D-54: take prices from Pyth; unset, the TESTNET FIXTURE signed feed. */
+  pyth?: PythParams;
   /**
    * D-45: not a script parameter. When set, the cover pool lives at an address
    * whose stake credential is `cover_stake(cover hash, operator)`, so the
@@ -219,6 +223,7 @@ export function coverScript(seed: OutRef, p: CoverParams, settings: { policyId: 
         byteString(p.vestingHash ?? VESTING_HASH),
         integer(p.vestMs),
         integer(p.vestMin),
+        p.pyth ? conStr0([conStr0([byteString(p.pyth.statePolicy), integer(p.pyth.baseFeedId)])]) : conStr1([]),
       ]),
     ],
     "JSON",
@@ -836,7 +841,8 @@ export class BinTideCover {
    */
   settle = async (args: {
     policy: UTxO;
-    feed: UTxO;
+    feed?: UTxO;
+    update?: string;
     ownerAddress: string;
     payer?: Payer;
     now?: number;
@@ -847,14 +853,15 @@ export class BinTideCover {
     const name = args.policy.output.amount.find((a) => a.unit.startsWith(this.script.hash + "50"))!.unit.slice(56);
     const [cp, state, obs, w] = await Promise.all([this.fetchPool(), this.pool.poolState(), this.observationRef(), this.window(args.now)]);
     const bins = await this.pool.bins(state.config);
-    const quote = await this.quoteSettlement(d, decodeFeed(args.feed), obs.datum);
+    const source = await this.priceParts(args);
+    const quote = await this.quoteSettlement(d, source.price, obs.datum);
     // D-38: a payout of at least vestMin vests to the owner over vestMs.
     const vests = this.params.vestMs > 0n && quote.payout >= this.params.vestMin && quote.payout > 0n;
     const toOwner: Record<string, bigint> = { lovelace: amountOf(args.policy, "lovelace") + (vests ? 0n : quote.payout) };
     for (const p of d.positions) toOwner[this.pool.poolId + shareName(p.index)] = p.shares;
-    const feedRef = refOf(args.feed);
+    const feedRef = source.ref;
     const redeemer = (tx: { output: (l: string) => number; referenceInput: (r: OutRef) => number }) =>
-      R.settle(tx.output("coverPool"), tx.output("owner"), tx.referenceInput(feedRef));
+      R.settle(tx.output("coverPool"), tx.output("owner"), feedRef ? tx.referenceInput(feedRef) : 0);
     const signed = args.signedByOwner ?? BigInt(w.from) < d.termEnd;
     const built = await this.builder.build(
       [
@@ -863,7 +870,7 @@ export class BinTideCover {
         mint.plutus({ script: this.plutus, redeemer: { data: R.delegated() }, assets: { [name]: -1n } }),
         referenceInput({ utxo: state.utxo, label: "pool" }),
         ...d.positions.map((p) => referenceInput({ utxo: bins.find((b) => b.index === p.index)!.utxo, label: `bin${p.index}` })),
-        referenceInput({ utxo: args.feed, label: "feed" }),
+        ...source.parts,
         referenceInput({ utxo: obs.utxo, label: "observation" }),
         validity({ from: w.from, until: w.until }),
         ...(signed ? [guard.pubKey({ keyHash: d.owner })] : []),
@@ -876,12 +883,36 @@ export class BinTideCover {
     return { built, quote };
   };
 
+  /** The price a settlement would use now: Pyth's latest update, or the fixture feed. */
+  async currentPrice(feedAddress: string): Promise<{ feed: PriceFeed; utxo?: UTxO; update?: string }> {
+    const py = this.params.pyth;
+    if (!py) return this.latestFeed(feedAddress);
+    if (!this.input.pythUpdate) throw new Error("this cover takes Pyth prices: give the SDK a pythUpdate source (PYTH_TOKEN)");
+    const update = await this.input.pythUpdate(py.baseFeedId);
+    const price = parsePythUpdate(update, py.baseFeedId);
+    return { update, feed: { pairId: this.params.poolId, signature: "", ...price } };
+  }
+
+  /** The parts that put the price in front of the contract. */
+  private async priceParts(args: { feed?: UTxO; update?: string }) {
+    const py = this.params.pyth;
+    if (!py) {
+      if (!args.feed) throw new Error("this cover needs the fixture feed UTxO");
+      return { price: decodeFeed(args.feed), ref: refOf(args.feed), parts: [referenceInput({ utxo: args.feed, label: "feed" })] };
+    }
+    const update = args.update ?? (await this.currentPrice("")).update!;
+    const state = await pythState(this.input.provider, py.statePolicy);
+    const price: PriceFeed = { pairId: this.params.poolId, signature: "", ...parsePythUpdate(update, py.baseFeedId) };
+    return { price, ref: undefined, parts: pythParts(state, update) };
+  }
+
   /** Move an active policy to Held while the divergence rule blocks its payout (V-5). */
-  hold = async (args: { policy: UTxO; feed: UTxO; payer?: Payer; now?: number; signedByOwner?: boolean }): Promise<BuiltTx> => {
+  hold = async (args: { policy: UTxO; feed?: UTxO; update?: string; payer?: Payer; now?: number; signedByOwner?: boolean }): Promise<BuiltTx> => {
     const d = decodeCoverDatum(args.policy);
     if (d.kind !== "policy") throw new Error("not a policy");
     const [obs, w] = await Promise.all([this.observationRef(), this.window(args.now)]);
-    const feedRef = refOf(args.feed);
+    const source = await this.priceParts(args);
+    const feedRef = source.ref;
     const { kind: _k, ...datum } = d;
     const signed = args.signedByOwner ?? BigInt(w.from) < d.termEnd;
     return this.builder.build(
@@ -889,10 +920,10 @@ export class BinTideCover {
         spend.plutus({
           utxo: args.policy,
           script: this.plutus,
-          redeemer: { data: ((tx: { output: (l: string) => number; referenceInput: (r: OutRef) => number }) => R.hold(tx.output("policy"), tx.referenceInput(feedRef))) as never },
+          redeemer: { data: ((tx: { output: (l: string) => number; referenceInput: (r: OutRef) => number }) => R.hold(tx.output("policy"), feedRef ? tx.referenceInput(feedRef) : 0)) as never },
           label: "policyIn",
         }),
-        referenceInput({ utxo: args.feed, label: "feed" }),
+        ...source.parts,
         referenceInput({ utxo: obs.utxo, label: "observation" }),
         validity({ from: w.from, until: w.until }),
         ...(signed ? [guard.pubKey({ keyHash: d.owner })] : []),

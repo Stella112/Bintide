@@ -154,7 +154,7 @@ async function loadPrice() {
   }
   if (p.external) {
     $("#p-ext").textContent = fmtPrice(p.external.price);
-    $("#p-ext-sub").innerHTML = `${unit} · signed ${Math.round(p.external.ageMs / 60000)} min ago · ${(p.external.divergenceBps / 100).toFixed(2)}% from the pool's observation`;
+    $("#p-ext-sub").innerHTML = `${unit} · ${p.external.label === "PYTH" ? "Pyth, " : "TESTNET FIXTURE, "}signed ${Math.round(p.external.ageMs / 60000)} min ago · ${(p.external.divergenceBps / 100).toFixed(2)}% from the pool's observation`;
   } else {
     $("#p-ext").textContent = "none";
     $("#p-ext-sub").textContent = "no fixture price published for this pool";
@@ -350,7 +350,7 @@ async function loadPosition() {
         (c) =>
           `<tr><td class="mono">${esc(c.policyName.slice(0, 12))}…</td><td>${c.state}${c.heldSince ? ` since ${new Date(Number(c.heldSince)).toLocaleString()}` : ""}</td><td>${c.bins.join(", ")}</td><td>${fmt(c.cap)} ADA</td><td>${Number(c.coverBps) / 100}%</td><td>${fmt(c.deductible)} ADA</td><td>${new Date(Number(c.termEnd)).toLocaleString()}${c.expired ? " (passed)" : ""}</td><td><button class="secondary" data-settle="${esc(c.policyName)}">Settle</button> <button class="secondary" data-hold="${esc(c.policyName)}">Hold</button></td></tr>`,
       )
-      .join("")}</tbody></table><p class="note">Settle closes the policy at the latest TESTNET FIXTURE price: the payout and your shares come back to this wallet. If the external price and the pool's observation diverge beyond tolerance, or depth is below the floor, the payout is held instead and becomes claimable when that clears or after the grace period.</p>`;
+      .join("")}</tbody></table><p class="note">Settle closes the policy at the latest external price (Pyth, or the TESTNET FIXTURE feed): the payout and your shares come back to this wallet. If the external price and the pool's observation diverge beyond tolerance, or depth is below the floor, the payout is held instead and becomes claimable when that clears or after the grace period.</p>`;
   }
   $("#position").innerHTML = html;
   document.querySelectorAll("[data-settle]").forEach((b) => (b.onclick = () => coverAction("settle", b.dataset.settle)));

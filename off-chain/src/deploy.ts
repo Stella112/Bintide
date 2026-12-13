@@ -17,11 +17,26 @@ import { MeshWallet, YaciProvider, type BuiltTx } from "@meshsdk/core";
 
 import { deployDemo } from "./deploy-demo.js";
 import { feedKeyFromPem, generateFeedKey } from "./fixture-feed.js";
+import { parsePythUpdate, pythRest, PYTH_ADA_USD, PYTH_PREPROD_POLICY } from "./bintide/pyth.js";
 import { createProvider, createWalletFromEnv, loadEnv, resolveNetwork, saveDeployment, waitForTx } from "./node.js";
 
 const args = process.argv.slice(2);
 const devnet = args.includes("--devnet");
 const force = args.includes("--force");
+
+/** D-54: Pyth for the ADA/tUSD cover, when PYTH_TOKEN is entitled to ADA/USD on preprod; else the TESTNET FIXTURE feed. */
+async function pythSetup(network: string, devnet: boolean) {
+  const token = process.env.PYTH_TOKEN?.trim();
+  if (devnet || network !== "preprod" || !token) return undefined;
+  try {
+    const { basePrice, quotePrice } = parsePythUpdate(await pythRest(token)(PYTH_ADA_USD), PYTH_ADA_USD);
+    console.log("Pyth answered: the ADA/tUSD cover takes Pyth prices.");
+    return { statePolicy: PYTH_PREPROD_POLICY, baseFeedId: PYTH_ADA_USD, price: (basePrice * basePrice) / quotePrice };
+  } catch (e) {
+    console.log(`Pyth not used (${e instanceof Error ? e.message : e}): the cover takes the TESTNET FIXTURE feed.`);
+    return undefined;
+  }
+}
 
 async function main() {
   const loaded = loadEnv(undefined, !devnet);
@@ -98,6 +113,7 @@ async function main() {
     { provider, network, wallet, address, submit, feedKey, graceMs: local ? 3_600_000n : 86_400_000n,
       // D-40: STAKE_POOL_ID (bech32 or key hash) delegates the ADA/tUSD bins.
       stakePool,
+      pyth: await pythSetup(env.network, devnet),
       // Fees, premiums and limits change only after this delay (10 minutes on preprod).
       settingsDelayMs: local ? 0 : 600_000,
       log: (l) => console.log("  " + l) },
