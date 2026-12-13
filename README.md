@@ -10,10 +10,12 @@ Nothing here is audited. Range Cover is on-chain parametric cover: not insurance
 
 - **Bin pool** (`on-chain/validators/pool.ak`, `swap.ak`). Each bin is a UTxO at a fixed price on a geometric ladder, found by a beacon token. Swaps cross bins in order at each bin's fixed price; the fee stays in the bin. Deposits mint per-bin share tokens; a one-sided deposit away from the price is a limit order. Because bins are separate UTxOs, swaps in different price ranges do not contend for one pool UTxO.
 - **Price observation** (`observation.ak`). A per-pair time-weighted price and depth at 1% and 5%, updated by anyone from the bins as reference inputs. It describes this pool only.
-- **Range Cover** (`cover.ak`). Cover bound to one position's locked share tokens. The payout is `min(cap, pct x max(0, hold value - redemption value - deductible))`, at a signed external price with a freshness check; a divergence or thin depth holds it, and no one can veto it. Underwriters' capital backing policies cannot leave; cover sold per term is capped; large payouts stream through the contracts library's vesting.
+- **Range Cover** (`cover.ak`). Cover bound to one position's locked share tokens. The payout is `min(cap, pct x max(0, hold value - redemption value - deductible))`, at a signed external price with a freshness check; a divergence or thin depth holds it, and no one can veto it. Underwriters' capital backing policies cannot leave, and a share of it (10% in the demo) is held back. Premium weights and cover limits live in Settings, so changes are delayed (D-52). A policy runs at most 30 days, and every payout streams to its owner over 30 days through the contracts library's vesting.
+- **Discovery and depth floor** (D-50, D-51). Pools are found on chain from a pair beacon (`discovery.ak`); a checkout can carry `depth_guard.ak`, which refuses the whole payment if the pool's observed depth is below the floor quoted.
+- **Unlock-aware liquidity** (D-53). For a launch token: its vesting unlock schedule beside what the bids can buy now, lock and claim, and a planned ladder of sell limit orders. Vesting does not stop anyone selling.
 - **Protocol fee and treasury** (D-39, D-42). A fee set in the contracts library's Settings (capped at 1% on chain) goes to a `treasury` script that only a vote of the contracts library's DAO can spend (`treasury.ak`). tGOV, the governance token, is a TESTNET FIXTURE.
 - **Staked bins** (D-40, `stake.ak`). The ADA in a pool's bins is delegated; anyone sweeps the rewards into the bins that hold ADA, each by its share, so those LPs earn them.
-- **SDK, HTTP API and frontend** (`off-chain/`). Discover pools, quote, build, look up positions, buy cover; executable depth, stale-UTxO rebuild, a position view (redemption value, fees, hold value, scenarios, cover status, separate warnings), alerts, rebalance preview, flat-pool comparison, checkout, live events. OpenAPI in `off-chain/openapi.json`.
+- **SDK, HTTP API and frontend** (`off-chain/`). Discover pools, quote, build, look up positions, buy cover; executable depth, stale-UTxO rebuild, a position view (redemption value, fees, hold value, scenarios, cover status, separate warnings), alerts, rebalance preview, flat-pool comparison, checkout (price in naira at a rate you type; pays from the pool's base asset), live events over server-sent events or websockets. OpenAPI in `off-chain/openapi.json`.
 - **External-style clients** (`off-chain/demo-client/`), each importing only the SDK's public entry (enforced by `boundary.test.ts`): a prediction market (each bin a probability level), a lender (collateral value and liquidation depth), a token launch (sale ladder with shares locked in vesting), and a treasury client (DAO proposals and votes).
 
 ## How to run it
@@ -32,7 +34,7 @@ The root `.env` holds connection variables only (no secrets); `off-chain/.env.ex
 |---|---|
 | Technical execution | Every validator rule has a numbered invariant and a named test: [`docs/INVARIANTS.md`](docs/INVARIANTS.md). Swap cost and the 20-bin cap are measured, not guessed: [`docs/MEASUREMENTS.md`](docs/MEASUREMENTS.md). |
 | Innovation | Per-bin UTxOs and per-bin share tokens make each position a composable asset; cover binds to the exact shares and pays from a formula; staking rewards and the treasury are distributed by contract, not by a keeper. Design and its reasons: [`docs/DESIGN.md`](docs/DESIGN.md). |
-| Completion | The devnet end-to-end tests (E-1 to E-15 in INVARIANTS) run the whole lifecycle; the preprod deployment and demo run are below and in [`docs/DEMO.md`](docs/DEMO.md). |
+| Completion | The devnet end-to-end tests (E-1 to E-18 in INVARIANTS) run the whole lifecycle; the preprod deployment and demo run are below and in [`docs/DEMO.md`](docs/DEMO.md). |
 | Security | [`docs/SECURITY.md`](docs/SECURITY.md) maps each risk to the test that tries to break it, with the open items listed. Double satisfaction, rounding, stale prices, fake beacons, stake-credential redirection and treasury theft all have rejection tests. |
 | Tools | Scaffolded with `cardano-init` (first commit). Contracts library: Settings (pause, protocol fee), `authorization`, `withdraw_zero`, vesting (cover payouts, launch locks), DAO (stake, proposal, vote, `am_i_the_winner`). |
 
@@ -42,10 +44,10 @@ A protocol fee (5 bps in the demo, at most 1% by contract) on every swap's input
 
 ## Not done, and limits
 
-- Pyth on Cardano was not verified in this session; cover uses a signed TESTNET FIXTURE price feed behind the same interface (D-28), replaceable without changing the cover logic.
+- **Cover prices come from a signed TESTNET FIXTURE feed, not from Pyth.** The Pyth path is written (D-54: the contract reads the update Pyth's own script verifies) and unit-tested, but has never run on chain or parsed a live update: the project's Pyth key is not entitled to ADA/USD. The deploy script uses Pyth only if the key returns that price.
+- One asset per bin away from the current price, as described; there is no depeg cover demo, since no stable pair is deployed.
 - Open security items are listed in [`docs/SECURITY.md`](docs/SECURITY.md): a very large number of bins above the price could make a reward sweep too big for one transaction; a DAO vote approves a script hash, so holders must check unrecognised options (the SDK flags them); dust bins use up the per-swap bin cap (a swap is never blocked, only split).
 - Built on 13 Dec 2026 (D-43 to D-48): a feed rebate from the treasury to whoever updates the price observation; volatility in the cover premium; the cover pool's ADA staked, with rewards swept into it; ADA deposited into staked bins counts from the next reward sweep; a DAO-voted treasury sell ladder into bins; a checkout that refuses below a depth floor and shows its full on-chain cost; swap stale/rebuild/fail counts in the API and dashboard. The card-gateway comparison defaults to Paystack Nigeria's list price for local cards (1.5% + NGN 100, capped at NGN 2,000, settled T+1), read from paystack.com/pricing on 13 Dec 2026; BinTide does not convert naira. The swap counts are kept by the API server, not read from the chain.
-- Known limit (D-49): in a staked ADA pool, a bin created mid-epoch cannot take ADA until the next epoch's sweep (5 days on preprod); bins the epoch's sweep already stamped can.
 - Whether a Conway script stake credential must delegate its vote before withdrawing rewards is UNVERIFIED on preprod; on the devnet it withdrew without one ([`docs/VERIFIED.md`](docs/VERIFIED.md)).
 - The Yaci devnet on the 1.5-CPU test container has stalled during long full runs ([`docs/MEASUREMENTS.md`](docs/MEASUREMENTS.md), "Devnet reliability").
 
@@ -73,7 +75,7 @@ bintide/
 just frontend   # http://localhost:8787: pool depth, swap, deposit and limit order, position and cover, cover-pool solvency
 ```
 
-It serves the pages and the HTTP API from one process, for the chain in `.env` and the pools in `off-chain/pools.json` (written by `just -f off-chain/Justfile deploy`). Connect a CIP-30 wallet set to a test network; the server builds unsigned transactions and never holds a key. tUSD, tYES and the external price feed are **TESTNET FIXTURE**s, labelled on every screen. Range Cover is on-chain parametric cover: not insurance, not audited.
+It serves the pages and the HTTP API from one process, for the chain in `.env` and the pools in `off-chain/pools.json` (written by `just -f off-chain/Justfile deploy`). Connect a CIP-30 wallet set to a test network; the server builds unsigned transactions and never holds a key. tUSD, tYES and the price feed are **TESTNET FIXTURE**s, labelled on screen. Range Cover is on-chain parametric cover: not insurance, not audited.
 
 ## Preprod deployment
 

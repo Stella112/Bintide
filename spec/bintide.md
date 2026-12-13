@@ -87,10 +87,10 @@ See [`docs/INVARIANTS.md`](../docs/INVARIANTS.md) (pool P-1 to P-10, swaps S-1 t
 - `treasury` gains parameters `observation_hash`, `rebate`, `min_interval_ms` and a no-vote feed-rebate spend (T-5, D-43); new DAO effect `treasury_ladder` (T-6, D-47).
 - Transactions: `UpdateFeed` (observation update plus rebate), `ProposeLadder`/`ExecuteLadder`, `SweepCoverRewards`; the demo deploy sets the fee to the treasury by a Settings proposal after the DAO exists.
 
-## Later changes (D-49 to D-52)
+## Later changes (D-49 to D-54)
 
 - `discovery` (mint): one beacon per pair announcement, locked at its own script (D-50). Datum `Announcement { base, quote, pool_id, seed, operator, refs }`.
 - `depth_guard(observation_hash, max_window_ms)` (withdraw 0): redeemer `DepthFloor { pool_id, min_ask_near, min_bid_near, max_age_ms }`; fails the transaction below the floor (D-51).
 - `CoverParams` no longer holds the premium weights or cover limits: it names the Settings instance, and adds `reserve_bps` and `max_term_ms`. Settings' record gains `cover: CoverTerms { r0, kt, ku, kw, kd, kv, max_total_cover, max_cover_per_period }` (D-52). Buying cover references the Settings UTxO.
 - A zero-reward sweep may re-stamp swept bins beside a stale one (D-49).
-
+- `CoverParams` ends with `pyth: Option<PythSource { state_policy, base_feed_id }>`. With it, settle and hold read ADA/USD from the Pyth update verified by Pyth's withdraw script in the same transaction (D-54); without it, the TESTNET FIXTURE feed.
