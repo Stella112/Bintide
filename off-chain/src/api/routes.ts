@@ -230,6 +230,20 @@ export const routes: Route[] = [
   },
   {
     method: "POST",
+    path: "/build/withdraw",
+    summary: "Build an unsigned withdrawal from one bin",
+    params: [],
+    body: {
+      poolId: { description: "The pool id.", type: "string", required: true },
+      index: { description: "The bin index.", type: "integer", required: true },
+      shares: { description: "Shares to burn.", type: "string", required: true },
+      ...ADDRESS,
+    },
+    returns: "The unsigned transaction. Withdrawals work while the pool is paused.",
+    handler: async (sdk, input) => unsigned(await sdk.buildWithdraw(str(input, "poolId"), int(input, "index")!, big(input, "shares")!, address(input, "address"))),
+  },
+  {
+    method: "POST",
     path: "/build/limit",
     summary: "Build an unsigned limit order (a one-sided deposit away from the price)",
     params: [],

@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BinTide — Cardano liquidity, one price bin at a time</title>
+<meta name="description" content="A Cardano liquidity pool where every price level is its own UTxO, with on-chain parametric cover and one SDK. A testnet build.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect x='1' y='8' width='3' height='7' fill='%23c8582c'/%3E%3Crect x='6' y='4' width='3' height='11' fill='%231f6f54'/%3E%3Crect x='11' y='1' width='3' height='14' fill='%230f3d30'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,500..800;1,9..144,500..800&family=Work+Sans:wght@400..800&display=swap" rel="stylesheet">
+<style>
+  :root { --ink:#14261f; --soft:#5d665c; --line:#ddd3bd; --blue:#1f6f54; --teal:#c8582c; --violet:#0f3d30; --paper:#f7f2e8; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  html { scroll-behavior:smooth; }
+  body { font:16px/1.5 "Work Sans", system-ui, sans-serif; color:var(--ink); background:var(--paper); overflow-x:hidden; }
+  a { color:inherit; text-decoration:none; }
+  .progress { position:fixed; inset:0 auto auto 0; height:5px; width:0; z-index:20; background:var(--teal); }
+  header { position:sticky; top:0; z-index:10; display:flex; align-items:center; gap:26px; padding:14px max(20px,4vw); background:rgba(247,242,232,.92); backdrop-filter:blur(8px); }
+  .logo { font-weight:800; letter-spacing:1px; font-size:20px; }
+  nav { display:flex; gap:22px; font-weight:600; font-size:14px; }
+  .spacer { flex:1; }
+  .pill { display:inline-block; border-radius:14px; padding:10px 18px; font-weight:700; font-size:14px; border:0; cursor:pointer; font-family:inherit; }
+  .dark { background:var(--ink); color:#fff; }
+  .grad { background:var(--teal); color:#fff; }
+  @media (max-width:720px){ nav, header .dark { display:none; } }
+
+  .hero { position:relative; text-align:center; padding:90px 20px 80px; min-height:86vh; display:flex; flex-direction:column; align-items:center; justify-content:center; }
+  h1 { font-family:Fraunces, Georgia, serif; font-weight:700; font-size:clamp(42px,7vw,88px); line-height:1.02; }
+  h1 em, h2 em { font-style:italic; color:var(--teal); }
+  .lede { margin-top:22px; color:var(--soft); font-weight:600; max-width:520px; }
+  .tile { position:absolute; width:clamp(70px,9vw,132px); aspect-ratio:4/3; border-radius:16px; padding:10px; display:flex; align-items:flex-end; gap:5px; box-shadow:0 18px 40px rgba(20,38,31,.18); animation:float 7s ease-in-out infinite; }
+  .tile i { flex:1; border-radius:4px 4px 2px 2px; background:rgba(255,255,255,.88); }
+  @keyframes float { 50% { transform:translateY(-14px) rotate(var(--r)); } }
+  @media (max-width:900px){ .tile { display:none; } }
+  @media (prefers-reduced-motion:reduce){ .tile { animation:none; } html { scroll-behavior:auto; } }
+
+  .try { margin-top:34px; width:min(620px,100%); background:#fff; border:1px solid var(--line); border-radius:22px; box-shadow:0 20px 50px rgba(20,38,31,.12); padding:18px; text-align:left; }
+  .try label { font-weight:700; font-size:14px; display:flex; justify-content:space-between; gap:10px; flex-wrap:wrap; }
+  .try input[type=range] { width:100%; margin:12px 0; accent-color:var(--blue); }
+  .bins { display:flex; align-items:flex-end; gap:6px; height:92px; }
+  .bin { flex:1; height:100%; background:#ece4d1; border-radius:8px; position:relative; overflow:hidden; }
+  .bin b { position:absolute; inset:auto 0 0 0; background:linear-gradient(180deg,var(--blue),var(--teal)); transition:height .25s; }
+  .bin span { position:absolute; inset:auto 0 4px 0; text-align:center; font-size:10px; font-weight:800; mix-blend-mode:difference; color:#fff; }
+  .out { margin-top:12px; font-weight:700; }
+  .note { font-size:12px; color:var(--soft); margin-top:4px; }
+  .chips { display:flex; flex-wrap:wrap; justify-content:center; gap:8px; margin-top:16px; }
+  .chips a { border:1px solid var(--line); border-radius:999px; padding:7px 14px; font-size:13px; font-weight:700; background:#fff; }
+
+  section.block { padding:80px max(20px,5vw); max-width:1200px; margin:0 auto; }
+  h2 { font-family:Fraunces, Georgia, serif; font-weight:700; font-size:clamp(30px,4.2vw,52px); line-height:1.05; }
+  .sub { color:var(--soft); margin:16px 0 34px; max-width:560px; font-weight:500; }
+  .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(270px,1fr)); gap:18px; }
+  .card { border-radius:24px; padding:26px; min-height:250px; display:flex; flex-direction:column; justify-content:flex-end; }
+  .card .big { font-family:Fraunces, Georgia, serif; font-weight:700; font-size:46px; line-height:1; margin-bottom:auto; }
+  .card h3 { font-size:20px; font-weight:800; margin:18px 0 6px; }
+  .card p { font-size:14.5px; font-weight:500; }
+  .c1 { background:linear-gradient(170deg,#2e8a6a,#0f3d30); color:#fff; }
+  .c2 { background:linear-gradient(170deg,#f6dfc8,#e39a6c); }
+  .c3 { background:linear-gradient(170deg,#dbe6d3,#8fb08c); }
+  .c4 { background:linear-gradient(170deg,#fbeab0,#e0a526); }
+  .c5 { background:linear-gradient(170deg,#f2d3c4,#c8582c); }
+  .c6 { background:linear-gradient(170deg,#efe7d5,#ddd0b2); }
+  .tint { background:#ece4d1; }
+  .rev { border:1px solid var(--line); background:#fff; border-radius:24px; padding:26px; }
+  .rev.core { background:var(--ink); color:#fff; border-color:var(--ink); grid-column:1/-1; display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:20px; }
+  .tag { display:inline-block; font-size:11px; font-weight:800; letter-spacing:.6px; text-transform:uppercase; border-radius:999px; padding:4px 10px; background:var(--line); color:var(--ink); margin-bottom:10px; }
+  .core .tag { background:#e0a526; }
+  .rev h3 { font-size:19px; margin-bottom:6px; }
+  .rev p { font-size:14.5px; }
+  table { border-collapse:collapse; width:100%; font-size:14px; }
+  td, th { text-align:left; padding:7px 0; border-bottom:1px solid #2f4a40; }
+  .closing { margin:40px max(12px,3vw); background:var(--ink); color:#fff; border-radius:32px; padding:70px max(24px,5vw); text-align:center; }
+  .closing h2 { color:#e0a526; }
+  .closing p { max-width:560px; margin:18px auto 26px; color:#d5ddd0; }
+  code { background:rgba(255,255,255,.1); border-radius:8px; padding:3px 8px; font-size:14px; }
+  footer { padding:50px max(20px,4vw) 0; overflow:hidden; }
+  footer p { font-size:13px; color:var(--soft); max-width:700px; }
+  .wordmark { font-weight:700; font-size:19vw; line-height:.8; letter-spacing:-.04em; margin-top:30px; color:var(--violet); white-space:nowrap; }
+</style>
+</head>
+<body>
+<div class="progress" id="progress"></div>
+<header>
+  <a class="logo" href="#top">BINTIDE</a>
+  <nav><a href="#how">How it works</a><a href="#money">Business model</a><a href="#builders">Builders</a></nav>
+  <span class="spacer"></span>
+  <a class="pill dark" href="https://github.com/Stella112/Bintide">GitHub</a>
+  <a class="pill grad" href="#try">Try it</a>
+</header>
+
+<main id="top">
+  <div class="hero">
+    <div class="tile" style="left:4%;top:12%;--r:-5deg;background:linear-gradient(160deg,#2e8a6a,#0f3d30)"><i style="height:35%"></i><i style="height:60%"></i><i style="height:90%"></i></div>
+    <div class="tile" style="left:12%;top:52%;--r:4deg;animation-delay:-2s;background:linear-gradient(160deg,#c8582c,#7d2f17)"><i style="height:80%"></i><i style="height:50%"></i><i style="height:30%"></i></div>
+    <div class="tile" style="left:3%;top:76%;--r:-3deg;animation-delay:-4s;background:linear-gradient(160deg,#e0a526,#c8582c)"><i style="height:40%"></i><i style="height:75%"></i><i style="height:55%"></i></div>
+    <div class="tile" style="right:5%;top:14%;--r:5deg;animation-delay:-1s;background:linear-gradient(160deg,#8fb08c,#2e8a6a)"><i style="height:55%"></i><i style="height:95%"></i><i style="height:45%"></i></div>
+    <div class="tile" style="right:12%;top:54%;--r:-4deg;animation-delay:-3s;background:linear-gradient(160deg,#e0a526,#8a6414)"><i style="height:30%"></i><i style="height:45%"></i><i style="height:70%"></i></div>
+    <div class="tile" style="right:3%;top:78%;--r:3deg;animation-delay:-5s;background:linear-gradient(160deg,#14261f,#1f6f54)"><i style="height:70%"></i><i style="height:40%"></i><i style="height:85%"></i></div>
+
+    <h1>Put liquidity<br>in <em>exact bins</em></h1>
+    <p class="lede">A Cardano pool where every price level is its own UTxO. Choose your prices, keep your fees, cover your position by formula.</p>
+
+    <div class="try" id="try">
+      <label for="amt"><span>Buy ADA with tUSD, walking up the bins</span><span id="amtv"></span></label>
+      <input id="amt" type="range" min="1" max="100" value="34">
+      <div class="bins" id="bins"></div>
+      <div class="out" id="out" aria-live="polite"></div>
+      <div class="note">Illustration with made-up reserves (0.30% fee, 0.5% price step). It is not a live quote.</div>
+    </div>
+    <div class="chips"><a href="#how">Swaps</a><a href="#how">Limit orders</a><a href="#how">Range Cover</a><a href="#how">Token launches</a></div>
+  </div>
+
+  <section class="block" id="how">
+    <h2>One pool,<br><em>many small ones</em></h2>
+    <p class="sub">Each bin holds its own reserves at a fixed price, so swaps in different price ranges do not queue for one UTxO.</p>
+    <div class="cards">
+      <div class="card c1"><div class="big">Bins</div><h3>Provide at the prices you pick</h3><p>Deposits mint share tokens for each bin. The fee a bin earns stays in that bin.</p></div>
+      <div class="card c2"><div class="big">Swap</div><h3>Bins are crossed in order</h3><p>The contract refuses a swap that skips a bin with liquidity at a better price. A stale swap is rebuilt by the SDK.</p></div>
+      <div class="card c3"><div class="big">Limit</div><h3>One side is an order</h3><p>Deposit one asset away from the price and it converts when swaps reach it. No separate order contract.</p></div>
+      <div class="card c4"><div class="big">Cover</div><h3>On-chain parametric cover</h3><p>Lock your shares and be paid a formula of your shortfall against holding, up to a cap. It is not insurance.</p></div>
+      <div class="card c5"><div class="big">Unlock</div><h3>Launch tokens in the open</h3><p>Vesting schedules shown beside what the bids could buy. Vesting does not stop anyone selling.</p></div>
+      <div class="card c6"><div class="big">DAO</div><h3>A treasury only votes can spend</h3><p>Protocol fees land in a script treasury. A DAO vote can pay from it or ladder it into bins.</p></div>
+    </div>
+  </section>
+
+  <div class="tint" id="money">
+    <section class="block">
+      <h2>How BinTide<br><em>makes money</em></h2>
+      <p class="sub">One core revenue line. The rest are ideas until people show they will pay. Today, on a test network, it earns nothing.</p>
+      <div class="cards">
+        <div class="rev core">
+          <div><span class="tag">Core · built</span><h3>A protocol fee on every swap</h3>
+          <p>0.05% goes to the DAO treasury, on top of the 0.30% that liquidity providers keep (demo settings; the contract caps the protocol fee at 1%). It is not automatically anyone's personal income: the DAO's vote decides where it goes.</p></div>
+          <div><table><tr><th>Daily volume</th><th>Treasury per year</th></tr><tr><td>$100,000</td><td>about $18,000</td></tr><tr><td>$1,000,000</td><td>about $183,000</td></tr><tr><td>$10,000,000</td><td>about $1.8 million</td></tr></table>
+          <p class="note">Arithmetic at 0.05%, not a forecast.</p></div>
+        </div>
+        <div class="rev"><span class="tag">Future</span><h3>A share of cover premiums</h3><p>For running the cover service. Today underwriters receive the premiums. It only works if premiums cover claims and costs.</p></div>
+        <div class="rev"><span class="tag">Future</span><h3>Developer API plans</h3><p>Basic discovery and quotes stay open; higher volume or hosting is paid. Checking your own position on chain stays free.</p></div>
+        <div class="rev"><span class="tag">Future</span><h3>Launch services</h3><p>Release schedules, visible sell liquidity and a managed ladder, as a service fee. No price support is promised.</p></div>
+        <div class="rev"><span class="tag">Future</span><h3>Treasury execution</h3><p>Setting up and watching a governed sell ladder for a DAO, with the fee disclosed and only the approved rules executed.</p></div>
+      </div>
+    </section>
+  </div>
+
+  <div class="closing" id="builders">
+    <h2>Plug it into<br>your app.</h2>
+    <p>Discover pools, quote, build, look up positions and buy cover through one SDK and HTTP API. Run it yourself from the repository:</p>
+    <p><code>just build</code> &nbsp; <code>just test</code> &nbsp; <code>just frontend</code></p>
+    <a class="pill grad" href="https://github.com/Stella112/Bintide">Read the code</a>
+  </div>
+</main>
+
+<footer>
+  <p><strong>Testnet build for the Cardano DevX Hackathon, by Stellamaris.</strong> It runs on Cardano preprod with TESTNET FIXTURE tokens and a TESTNET FIXTURE price feed, which have no value. Nothing here is audited. Range Cover is on-chain parametric cover, not insurance.</p>
+  <div class="wordmark" aria-hidden="true">BINTIDE</div>
+</footer>
+
+<script>
+  // Illustration only: five bins of made-up ADA, sold at a geometric price ladder.
+  const reserves = [30, 45, 60, 40, 55], p0 = 0.4, step = 0.005, fee = 0.003;
+  const box = document.getElementById("bins"), amt = document.getElementById("amt");
+  box.innerHTML = reserves.map((_, i) => `<div class="bin"><b></b><span>${(p0 * (1 + step) ** i).toFixed(4)}</span></div>`).join("");
+  const fills = box.querySelectorAll("b");
+  function draw() {
+    let left = Number(amt.value), ada = 0, used = 0;
+    reserves.forEach((r, i) => {
+      const price = p0 * (1 + step) ** i, cost = r * price;
+      const spent = Math.min(left * (1 - fee), cost);
+      ada += spent / price;
+      left -= spent / (1 - fee);
+      if (spent > 0) used++;
+      fills[i].style.height = (100 * (r - spent / price) / 60) + "%";
+    });
+    document.getElementById("amtv").textContent = amt.value + " tUSD";
+    document.getElementById("out").textContent = `You would get ${ada.toFixed(2)} ADA from ${used} bin${used > 1 ? "s" : ""}.` + (left > 0.01 ? ` The bins run out; ${left.toFixed(2)} tUSD is left unspent.` : "");
+  }
+  amt.addEventListener("input", draw);
+  draw();
+  addEventListener("scroll", () => {
+    const h = document.documentElement;
+    document.getElementById("progress").style.width = (100 * h.scrollTop / (h.scrollHeight - h.clientHeight)) + "%";
+  }, { passive: true });
+</script>
+</body>
+</html>

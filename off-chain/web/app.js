@@ -96,13 +96,15 @@ function needWallet() {
   if (!state.wallet) throw new Error("connect a wallet first");
 }
 
-/** Sign a built transaction in the wallet, submit it through the API. */
-async function signAndSubmit(built, what) {
+/** Sign a built transaction in the wallet, submit it through the API, and say what happened. */
+async function signAndSubmit(built, what, done) {
   needWallet();
-  status(`Sign the ${esc(what)} in your wallet…`);
+  status(`Check the ${esc(what)} in your wallet and sign it…`);
   const witness = await state.wallet.signTx(built.tx, true);
   const { txHash } = await api("/submit", { tx: built.tx, witness });
-  status(`${esc(what)} submitted: <span class="mono">${esc(txHash)}</span>. It lands in the next block or two; refresh then.`, "ok");
+  status(`<strong>Sent.</strong> ${esc(done || `Your ${what} is on its way.`)} It usually shows within a minute. <span class="muted mono">Transaction ${esc(txHash)}</span>`, "ok");
+  window.scrollTo({ top: 0, behavior: "smooth" });
+  setTimeout(() => refresh().catch(() => {}), 45_000);
   return txHash;
 }
 
@@ -124,6 +126,7 @@ function selectPool(i) {
   state.fixtures = state.pool.fixtures || {};
   const labels = Object.keys(state.fixtures).map((u) => assetLabel({ policy: u.slice(0, 56), name: u.slice(56) }));
   $("#fixture-assets").textContent = labels.length ? labels.join(", ") : "Test tokens";
+  fillChoices();
   void refresh();
 }
 
@@ -204,124 +207,215 @@ async function loadDepth() {
   $("#depth-table thead").innerHTML = `<tr><th>Bin</th><th>Price (${esc(quoteL())}/${esc(baseL())})</th><th>Base${fixtureBadge(state.pool.pair.base)}</th><th>Quote${fixtureBadge(state.pool.pair.quote)}</th><th>Side</th></tr>`;
 }
 
-// ------------------------------------------------------------------- swap
+// ----------------------------------------------- choices named by the pool
 
-function swapRequest(form) {
-  const f = new FormData(form);
-  const side = f.get("side");
-  const exact = f.get("exact");
-  return { pair: state.pool.pairKey, side, exact, amount: toUnits(f.get("amount")).toString(), ...(f.get("maxBins") ? { maxBins: f.get("maxBins") } : {}) };
+function fillChoices() {
+  const b = esc(baseL()), q = esc(quoteL());
+  $("#swap-side").innerHTML = `<option value="buy">${q} (receive ${b})</option><option value="sell">${b} (receive ${q})</option>`;
+  $("#earn-token").innerHTML = `<option value="base">${b}</option><option value="quote">${q}</option>`;
+  $("#limit-side").innerHTML = `<option value="sell">sell ${b} at a higher price</option><option value="buy">buy ${b} at a lower price</option>`;
+  $("#limit-price-label").firstChild.textContent = `Price (${quoteL()} for 1 ${baseL()}) `;
+  for (const id of ["#swap-quote", "#deposit-quote", "#limit-quote", "#bin-quote", "#cover-quote"]) $(id).innerHTML = "";
 }
 
-$("#swap-form").addEventListener("submit", async (ev) => {
-  ev.preventDefault();
-  try {
-    const req = swapRequest(ev.target);
-    const q = await api("/quote?" + new URLSearchParams({ kind: "swap", ...req }));
-    const inL = req.side === "buy" ? quoteL() : baseL();
-    const outL = req.side === "buy" ? baseL() : quoteL();
-    let html = `<dl class="kv">
-      <dt>You pay</dt><dd>${fmt(q.amountIn)} ${esc(inL)}</dd>
-      <dt>You receive</dt><dd>${fmt(q.amountOut)} ${esc(outL)}</dd>
-      <dt>Fee (stays in the bins)</dt><dd>${fmt(q.fee)} ${esc(inL)}</dd>
-      ${q.protocolFee != null ? `<dt>Protocol fee (${Number(q.protocolFeeBps) / 100}%, to the treasury)</dt><dd>${fmt(q.protocolFee)} ${esc(inL)}, paid on top</dd>` : ""}
-      <dt>Minimum received</dt><dd>${fmt(q.minReceived)} ${esc(outL)}</dd>
-      <dt>Bins used</dt><dd>${q.binsUsed}${q.binsUsed > 1 ? ` (quote uses ${q.binsUsed} bins)` : ""}</dd>
-      <dt>Price after</dt><dd>${fmtPrice(q.newPrice)} (bin ${q.newActiveIndex})</dd>
-      <dt>Valid until</dt><dd>${new Date(q.validUntil).toLocaleTimeString()}</dd>
-    </dl>`;
-    html += `<table><thead><tr><th>Bin</th><th>Price</th><th>In</th><th>Out</th></tr></thead><tbody>${q.legs
-      .map((l) => `<tr><td>${l.index}</td><td>${fmtPrice(l.price)}</td><td>${fmt(l.amountIn)}</td><td>${fmt(l.amountOut)}</td></tr>`)
-      .join("")}</tbody></table>`;
-    if (!q.fillable) html += `<p class="error">Cannot fill: ${esc(q.failure)}</p>`;
-    else html += `<div class="actions"><button id="swap-go">Sign and swap</button></div>`;
-    $("#swap-quote").innerHTML = html;
-    compareFlat(req).catch(() => ($("#swap-compare").innerHTML = ""));
-    const go = $("#swap-go");
-    if (go)
-      go.onclick = async () => {
-        try {
-          needWallet();
-          const built = await api("/build/swap", { ...req, address: state.address });
-          await signAndSubmit(built, "swap");
-        } catch (e) {
-          fail(e);
-        }
-      };
-  } catch (e) {
-    fail(e);
+/** Run `render` on submit, with errors shown in the status line. */
+function onSubmit(sel, run) {
+  $(sel).addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    try {
+      status("");
+      await run(new FormData(ev.target), ev.target);
+    } catch (e) {
+      fail(e);
+    }
+  });
+}
+
+/** A button under a preview that builds and signs. */
+function onGo(sel, run) {
+  const el = $(sel);
+  if (!el) return;
+  el.onclick = async () => {
+    el.disabled = true;
+    try {
+      needWallet();
+      await run();
+    } catch (e) {
+      fail(e);
+    } finally {
+      el.disabled = false;
+    }
+  };
+}
+
+const goButton = (id, label) => `<div class="actions"><button id="${id}">${state.wallet ? label : "Connect a wallet to continue"}</button></div>`;
+
+// ------------------------------------------------------------------- swap
+
+/** How far the average price is from the first price used, in percent (fees aside). */
+function priceImpact(q) {
+  if (!q.legs.length) return 0;
+  const first = Number(q.legs[0].price);
+  let weight = 0, sum = 0;
+  for (const l of q.legs) {
+    weight += Number(l.amountOut);
+    sum += Number(l.price) * Number(l.amountOut);
   }
-});
+  return weight ? (Math.abs(sum / weight - first) / first) * 100 : 0;
+}
+
+let quoteTimer = null;
+
+async function showSwap(req, notice = "") {
+  const q = await api("/quote?" + new URLSearchParams({ kind: "swap", ...req }));
+  const inL = req.side === "buy" ? quoteL() : baseL();
+  const outL = req.side === "buy" ? baseL() : quoteL();
+  clearInterval(quoteTimer);
+  if (!q.fillable) {
+    $("#swap-quote").innerHTML = `<p class="error">This swap cannot be filled: ${esc(q.failure)}</p>`;
+    return;
+  }
+  const total = BigInt(q.amountIn) + BigInt(q.protocolFee ?? 0);
+  $("#swap-quote").innerHTML = `${notice ? `<p class="notice">${esc(notice)}</p>` : ""}
+    <div class="summary">
+      <div><span>You pay</span><strong>${fmt(total)} ${esc(inL)}</strong></div>
+      <div><span>You receive (estimated)</span><strong>${fmt(q.amountOut)} ${esc(outL)}</strong></div>
+    </div>
+    <dl class="kv">
+      <dt>You receive at least</dt><dd>${fmt(q.minReceived)} ${esc(outL)}</dd>
+      <dt>Price impact</dt><dd>${priceImpact(q).toFixed(2)}%</dd>
+      <dt>Swap fee (included)</dt><dd>${fmt(q.fee)} ${esc(inL)}</dd>
+      ${q.protocolFee != null ? `<dt>Protocol fee (included)</dt><dd>${fmt(q.protocolFee)} ${esc(inL)}</dd>` : ""}
+      <dt>Network fee</dt><dd>shown by your wallet</dd>
+      <dt>Quote expires in</dt><dd id="swap-expiry"></dd>
+    </dl>
+    ${goButton("swap-go", "Sign and swap")}
+    <details><summary>How this swap works</summary>
+      <p class="note">The pool keeps liquidity at separate price levels (bins). Your swap uses ${q.binsUsed} of them, best price first.</p>
+      <table><thead><tr><th>Bin</th><th>Price</th><th>In</th><th>Out</th></tr></thead><tbody>${q.legs.map((l) => `<tr><td>${l.index}</td><td>${fmtPrice(l.price)}</td><td>${fmt(l.amountIn)}</td><td>${fmt(l.amountOut)}</td></tr>`).join("")}</tbody></table>
+      <div id="swap-compare"></div>
+    </details>`;
+  compareFlat(req).catch(() => {});
+  let expired = false;
+  const tick = () => {
+    const left = Math.round((Number(q.validUntil) - Date.now()) / 1000);
+    expired = left <= 0;
+    const el = $("#swap-expiry");
+    if (el) el.textContent = expired ? "expired: this quote is out of date" : `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+    if (expired) {
+      clearInterval(quoteTimer);
+      const go = $("#swap-go");
+      if (go) go.textContent = "Refresh quote";
+    }
+  };
+  tick();
+  if (!expired) quoteTimer = setInterval(tick, 1000);
+  const go = $("#swap-go");
+  go.onclick = async () => {
+    go.disabled = true;
+    try {
+      if (expired) return await showSwap(req, "That quote was out of date, so here is a new one. Check it, then sign.");
+      needWallet();
+      // Re-quote first: if the bins changed, show the new numbers instead of signing old ones.
+      const now = await api("/quote?" + new URLSearchParams({ kind: "swap", ...req }));
+      if (now.amountOut !== q.amountOut || now.amountIn !== q.amountIn)
+        return await showSwap(req, "The pool changed since your preview, so we refreshed the quote. Check the new amounts, then sign.");
+      await signAndSubmit(await api("/build/swap", { ...req, address: state.address }), "swap", `You are swapping ${fmt(total)} ${inL} for about ${fmt(q.amountOut)} ${outL}.`);
+      clearInterval(quoteTimer);
+      $("#swap-quote").innerHTML = "";
+    } catch (e) {
+      fail(e);
+    } finally {
+      go.disabled = false;
+    }
+  };
+}
+
+onSubmit("#swap-form", (f) =>
+  showSwap({ pair: state.pool.pairKey, side: f.get("side"), exact: f.get("exact"), amount: toUnits(f.get("amount")).toString(), ...(f.get("maxBins") ? { maxBins: f.get("maxBins") } : {}) }),
+);
 
 /** The same input on a flat (full-range, constant-product) pool of the same value: a model, beside the real quote. */
 async function compareFlat(req) {
-  if (req.exact !== "in") {
-    $("#swap-compare").innerHTML = "";
-    return;
-  }
+  if (req.exact !== "in") return;
   const c = await api("/compare?" + new URLSearchParams({ pair: req.pair, side: req.side, amount: req.amount }));
   const outL = req.side === "buy" ? baseL() : quoteL();
-  const pct = (bps) => (bps === null ? "–" : (bps / 100).toFixed(2) + "%");
-  $("#swap-compare").innerHTML = `<h2>Same trade on a flat pool</h2>
-    <p class="note">A model: a constant-product pool holding the same ${fmt(c.liquidityInQuote)} ${esc(quoteL())} of value across every price, at the same fee. BinTide's side is the executable quote above.</p>
-    <table><thead><tr><th></th><th>You receive</th><th>Lost to price impact</th></tr></thead><tbody>
-      <tr><td>BinTide bins</td><td>${fmt(c.bintide.amountOut)} ${esc(outL)}</td><td>${pct(c.bintide.impactBps)}</td></tr>
-      <tr><td>Flat pool (model)</td><td>${fmt(c.flat.amountOut)} ${esc(outL)}</td><td>${pct(c.flat.impactBps)}</td></tr>
-    </tbody></table>`;
+  const box = $("#swap-compare");
+  if (box) box.innerHTML = `<p class="note">For comparison (a model): a pool spread across every price, with the same value and fee, would give ${fmt(c.flat.amountOut)} ${esc(outL)} against ${fmt(c.bintide.amountOut)} ${esc(outL)} here.</p>`;
 }
 
-// ------------------------------------------------------ deposit and limit
+// ------------------------------------------------------ provide liquidity
 
-$("#deposit-form").addEventListener("submit", async (ev) => {
-  ev.preventDefault();
-  try {
-    const f = new FormData(ev.target);
-    const body = { pair: state.pool.pairKey, index: String(f.get("index")).trim(), base: toUnits(f.get("base")).toString(), quote: toUnits(f.get("quote")).toString() };
-    const q = await api("/quote?" + new URLSearchParams({ kind: "deposit", ...body }));
-    let html = `<dl class="kv"><dt>Bin</dt><dd>${q.index} at ${fmtPrice(q.price)}</dd><dt>Role</dt><dd>${esc(q.role)}</dd><dt>Shares minted</dt><dd>${fmt(q.shares, 0)}</dd><dt>Bin exists</dt><dd>${q.binExists ? "yes" : "no: use a limit order to create it"}</dd></dl>`;
-    if (!q.fillable) html += `<p class="error">${esc(q.failure)}</p>`;
-    else if (q.binExists) html += `<div class="actions"><button id="dep-go">Sign and deposit</button></div>`;
-    $("#deposit-quote").innerHTML = html;
-    const go = $("#dep-go");
-    if (go)
-      go.onclick = async () => {
-        try {
-          needWallet();
-          await signAndSubmit(await api("/build/deposit", { ...body, address: state.address }), "deposit");
-        } catch (e) {
-          fail(e);
-        }
-      };
-  } catch (e) {
-    fail(e);
+/** What happens to a one-sided deposit, in plain words. */
+function scenario(side, price) {
+  const b = esc(baseL()), q = esc(quoteL()), p = `${fmtPrice(price)} ${q} per ${b}`;
+  return side === "base"
+    ? `Your ${b} is offered for sale at ${p}. If the price rises to it, you end up holding ${q}. If the price stays below or falls, you keep ${b}, which is then worth less in ${q}.`
+    : `Your ${q} is offered to buy ${b} at ${p}. If the price falls to it, you end up holding ${b}. If it keeps falling, that ${b} is worth less than you paid.`;
+}
+
+async function showDeposit(box, body, side) {
+  const q = await api("/quote?" + new URLSearchParams({ kind: "deposit", ...body }));
+  if (!q.fillable) {
+    $(box).innerHTML = `<p class="error">${esc(q.failure)}</p>`;
+    return;
   }
+  if (!q.binExists) {
+    $(box).innerHTML = `<p class="notice">No one has opened that price level yet. Use a limit order at ${fmtPrice(q.price)} to open it.</p>`;
+    return;
+  }
+  const amounts = [body.base !== "0" ? `${fmt(body.base)} ${baseL()}` : "", body.quote !== "0" ? `${fmt(body.quote)} ${quoteL()}` : ""].filter(Boolean).join(" + ");
+  const id = box.slice(1) + "-go";
+  $(box).innerHTML = `<dl class="kv">
+      <dt>You add</dt><dd>${esc(amounts)}</dd>
+      <dt>At price</dt><dd>${fmtPrice(q.price)} ${esc(quoteL())} per ${esc(baseL())}</dd>
+      <dt>You earn</dt><dd>${(state.pool.feeBps / 100).toFixed(2)}% of trades that use your level, shared by its providers</dd>
+      <dt>Network fee</dt><dd>shown by your wallet</dd>
+    </dl>
+    <p class="notice">${side ? scenario(side, q.price) : "You can lose value against simply holding if the price moves."}</p>
+    ${goButton(id, "Sign and deposit")}`;
+  onGo("#" + id, async () => {
+    await signAndSubmit(await api("/build/deposit", { ...body, address: state.address }), "deposit", `You are adding ${amounts}. See it under My position.`);
+    $(box).innerHTML = "";
+  });
+}
+
+onSubmit("#earn-form", async (f) => {
+  const side = f.get("token");
+  const price = await api(`/price/${state.pool.pairKey}`);
+  // ADA-side liquidity sits just above the price, the other token just below.
+  const index = price.activeIndex + (side === "base" ? 1 : -1);
+  const amount = toUnits(f.get("amount")).toString();
+  await showDeposit("#deposit-quote", { pair: state.pool.pairKey, index: String(index), base: side === "base" ? amount : "0", quote: side === "quote" ? amount : "0" }, side);
 });
 
-$("#limit-form").addEventListener("submit", async (ev) => {
-  ev.preventDefault();
-  try {
-    const f = new FormData(ev.target);
-    const body = { pair: state.pool.pairKey, side: f.get("side"), price: toPrice(f.get("price")).toString(), amount: toUnits(f.get("amount")).toString() };
-    const q = await api("/quote?" + new URLSearchParams({ kind: "limit", ...body }));
-    let html = `<dl class="kv"><dt>Bin</dt><dd>${q.index} at ${fmtPrice(q.price)}</dd><dt>Shares minted</dt><dd>${fmt(q.shares, 0)}</dd><dt>Bin exists</dt><dd>${q.binExists ? "yes" : "no: the first transaction creates it (2 ADA rent kept by the bin), the second deposits"}</dd></dl>`;
-    if (!q.fillable) html += `<p class="error">${esc(q.failure)}</p>`;
-    else html += `<div class="actions"><button id="lim-go">Sign and place</button></div>`;
-    $("#limit-quote").innerHTML = html;
-    const go = $("#lim-go");
-    if (go)
-      go.onclick = async () => {
-        try {
-          needWallet();
-          const r = await api("/build/limit", { ...body, address: state.address });
-          await signAndSubmit(r, r.step === "addBin" ? "new bin" : "limit order");
-          if (r.step === "addBin") status("The bin is being created. When it lands, press “Sign and place” again to deposit.", "ok");
-        } catch (e) {
-          fail(e);
-        }
-      };
-  } catch (e) {
-    fail(e);
+onSubmit("#bin-form", (f) => {
+  const base = toUnits(f.get("base")).toString(), quote = toUnits(f.get("quote")).toString();
+  const side = base !== "0" && quote === "0" ? "base" : quote !== "0" && base === "0" ? "quote" : null;
+  return showDeposit("#bin-quote", { pair: state.pool.pairKey, index: String(f.get("index")).trim(), base, quote }, side);
+});
+
+onSubmit("#limit-form", async (f) => {
+  const body = { pair: state.pool.pairKey, side: f.get("side"), price: toPrice(f.get("price")).toString(), amount: toUnits(f.get("amount")).toString() };
+  const q = await api("/quote?" + new URLSearchParams({ kind: "limit", ...body }));
+  if (!q.fillable) {
+    $("#limit-quote").innerHTML = `<p class="error">${esc(q.failure)}</p>`;
+    return;
   }
+  const side = body.side === "sell" ? "base" : "quote";
+  $("#limit-quote").innerHTML = `<dl class="kv">
+      <dt>You offer</dt><dd>${fmt(body.amount)} ${esc(side === "base" ? baseL() : quoteL())}</dd>
+      <dt>At price</dt><dd>${fmtPrice(q.price)} ${esc(quoteL())} per ${esc(baseL())} (the nearest level)</dd>
+      ${q.binExists ? "" : "<dt>Two steps</dt><dd>first open the price level (2 ADA stays with it), then deposit</dd>"}
+    </dl>
+    <p class="notice">${scenario(side, q.price)}</p>
+    ${goButton("lim-go", q.binExists ? "Sign and place order" : "Sign step 1: open the level")}`;
+  onGo("#lim-go", async () => {
+    const r = await api("/build/limit", { ...body, address: state.address });
+    await signAndSubmit(r, r.step === "addBin" ? "new price level" : "limit order");
+    if (r.step === "addBin") status("Opening the price level. When it has landed, press the button again to place your order.", "ok");
+    else $("#limit-quote").innerHTML = "";
+  });
 });
 
 // --------------------------------------------------- position and cover
@@ -337,12 +431,20 @@ async function loadPosition() {
     $("#position").innerHTML = "";
     return;
   }
-  let html = `<table><thead><tr><th>Bin</th><th>Price</th><th>Shares</th><th>Redeems ${esc(baseL())}</th><th>Redeems ${esc(quoteL())}</th></tr></thead><tbody>${p.bins
-    .map((b) => `<tr><td>${b.index}</td><td>${fmtPrice(b.price)}</td><td>${fmt(b.shares, 0)} of ${fmt(b.totalShares, 0)}</td><td>${fmt(b.base)}</td><td>${fmt(b.quote)}</td></tr>`)
-    .join("")}</tbody></table>`;
-  html += `<dl class="kv" style="margin-top:10px"><dt>Redemption value now</dt><dd>${fmt(p.valueInQuote)} ${esc(quoteL())}</dd><dt>In range</dt><dd>${p.inRange ? "yes" : "no"}</dd>`;
-  if (p.holdValueInQuote !== undefined) html += `<dt>Hold value</dt><dd>${fmt(p.holdValueInQuote)} ${esc(quoteL())}</dd><dt>vs hold (fees included)</dt><dd>${fmt(p.vsHold)}</dd>`;
-  html += `</dl>`;
+  const price = BigInt(p.activePrice);
+  const baseValue = (BigInt(p.redeem.base) * price) / SCALE;
+  const value = BigInt(p.valueInQuote);
+  const share = value > 0n ? Number((baseValue * 100n) / value) : 0;
+  state.position = p;
+  let html = `<div class="cards">
+      <div class="card"><h3>Current value</h3><div class="big">${fmt(value)} ${esc(quoteL())}</div><div class="muted">fees earned are included</div></div>
+      <div class="card"><h3>What you hold now</h3><div class="big">${share}% ${esc(baseL())}</div><div class="muted">${fmt(p.redeem.base)} ${esc(baseL())} and ${fmt(p.redeem.quote)} ${esc(quoteL())}</div></div>
+      <div class="card"><h3>Earning fees?</h3><div class="big">${p.inRange ? "Yes, in range" : "No, out of range"}</div><div class="muted">${p.inRange ? "trades are reaching your price levels" : "the price has moved away from your levels"}</div></div>
+    </div>
+    <h2>Your price levels</h2>
+    <table><thead><tr><th>Price</th><th>${esc(baseL())}</th><th>${esc(quoteL())}</th><th></th></tr></thead><tbody>${p.bins
+      .map((b) => `<tr><td>${fmtPrice(b.price)}</td><td>${fmt(b.base)}</td><td>${fmt(b.quote)}</td><td><button class="secondary" data-withdraw="${b.index}">Withdraw</button></td></tr>`)
+      .join("")}</tbody></table>`;
   if (p.warnings.length) html += `<ul class="warn">${p.warnings.map((w) => `<li>${esc(w)}</li>`).join("")}</ul>`;
   if (p.cover && p.cover.length) {
     html += `<h2>Cover on this position</h2><table><thead><tr><th>Policy</th><th>State</th><th>Bins</th><th>Cap</th><th>Cover</th><th>Deductible</th><th>Expires</th><th></th></tr></thead><tbody>${p.cover
@@ -353,9 +455,31 @@ async function loadPosition() {
       .join("")}</tbody></table><p class="note">Settle closes the policy at the latest external price (Pyth, or the TESTNET FIXTURE feed): the payout and your shares come back to this wallet. If the external price and the pool's observation diverge beyond tolerance, or depth is below the floor, the payout is held instead and becomes claimable when that clears or after the grace period.</p>`;
   }
   $("#position").innerHTML = html;
+  document.querySelectorAll("[data-withdraw]").forEach(
+    (el) =>
+      (el.onclick = async () => {
+        const bin = p.bins.find((b) => String(b.index) === el.dataset.withdraw);
+        if (!window.confirm(`Withdraw about ${fmt(bin.base)} ${baseL()} and ${fmt(bin.quote)} ${quoteL()} from this price level? Your wallet will ask you to sign.`)) return;
+        try {
+          needWallet();
+          await signAndSubmit(await api("/build/withdraw", { poolId: state.pool.poolId, index: String(bin.index), shares: String(bin.shares), address: state.address }), "withdrawal");
+        } catch (e) {
+          fail(e);
+        }
+      }),
+  );
   document.querySelectorAll("[data-settle]").forEach((b) => (b.onclick = () => coverAction("settle", b.dataset.settle)));
   document.querySelectorAll("[data-hold]").forEach((b) => (b.onclick = () => coverAction("hold", b.dataset.hold)));
 }
+
+onSubmit("#hold-form", (f) => {
+  needWallet();
+  const p = state.position;
+  if (!p) throw new Error("this wallet has no position in this pool");
+  const held = (toUnits(f.get("entryBase")) * BigInt(p.activePrice)) / SCALE + toUnits(f.get("entryQuote"));
+  const diff = BigInt(p.valueInQuote) - held;
+  $("#hold").innerHTML = `<dl class="kv"><dt>Your position now</dt><dd>${fmt(p.valueInQuote)} ${esc(quoteL())}</dd><dt>If you had just held</dt><dd>${fmt(held)} ${esc(quoteL())}</dd><dt>Difference</dt><dd>${diff >= 0n ? "+" : ""}${fmt(diff)} ${esc(quoteL())}</dd></dl>`;
+});
 
 $("#alerts-form").addEventListener("submit", async (ev) => {
   ev.preventDefault();
@@ -442,10 +566,11 @@ $("#cover-form").addEventListener("submit", async (ev) => {
       <dt>Covered bins</dt><dd>${q.positions.map((p) => `${p.index} (${fmt(p.shares, 0)} shares)`).join(", ")}</dd>
       <dt>Entry (hold) amounts</dt><dd>${fmt(q.entry.base)} ${esc(baseL())} + ${fmt(q.entry.quote)} ${esc(quoteL())}</dd>
       <dt>Cap</dt><dd>${fmt(q.cap)} ADA at ${Number(q.coverBps) / 100}% over a ${fmt(q.deductible)} ADA deductible</dd>
-      <dt>Premium (a model)</dt><dd>${fmt(q.premium)} ADA (${Number(q.rateBps) / 100}% of the cap)</dd>
+      <dt>You pay now (premium, a model)</dt><dd>${fmt(q.premium)} ADA (${Number(q.rateBps) / 100}% of the cap)</dd>
       <dt>Width / distance</dt><dd>${q.widthBins} bin(s) / ${q.distanceBins} bin(s) from the price</dd>
       <dt>Cover pool utilisation after</dt><dd>${Number(q.utilisationBps) / 100}%</dd>
-      <dt>Term ends</dt><dd>${new Date(Number(q.termEnd)).toLocaleString()}</dd>
+      <dt>Cover expires</dt><dd>${new Date(Number(q.termEnd)).toLocaleString()}</dd>
+      <dt>Payout</dt><dd>${Number(q.coverBps) / 100}% of the shortfall above the deductible, at most ${fmt(q.cap)} ADA</dd>
     </dl>`;
     if (!q.fillable) html += `<p class="error">${esc(q.failure)}</p>`;
     else html += `<div class="actions"><button id="cover-go">Sign and buy cover</button></div>`;

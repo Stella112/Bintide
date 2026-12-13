@@ -356,6 +356,79 @@
         }
       }
     },
+    "/build/withdraw": {
+      "post": {
+        "summary": "Build an unsigned withdrawal from one bin",
+        "operationId": "postBuildWithdraw",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The unsigned transaction. Withdrawals work while the pool is paused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The quote cannot be filled; the error says why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "poolId",
+                  "index",
+                  "shares",
+                  "address"
+                ],
+                "properties": {
+                  "poolId": {
+                    "type": "string",
+                    "description": "The pool id."
+                  },
+                  "index": {
+                    "type": "integer",
+                    "description": "The bin index."
+                  },
+                  "shares": {
+                    "type": "string",
+                    "description": "Shares to burn."
+                  },
+                  "address": {
+                    "type": "string",
+                    "description": "The wallet address that pays and receives the change (bech32)."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/build/limit": {
       "post": {
         "summary": "Build an unsigned limit order (a one-sided deposit away from the price)",
