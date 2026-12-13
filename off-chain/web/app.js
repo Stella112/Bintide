@@ -139,7 +139,9 @@ async function refresh() {
 }
 
 async function loadPrice() {
+  const forPool = state.pool;
   const p = await api(`/price/${state.pool.pairKey}`);
+  if (state.pool !== forPool) return; // the pool changed while this loaded
   const unit = `${quoteL()} per ${baseL()}`;
   $("#p-active").textContent = fmtPrice(p.activePrice);
   showMarket(p.activePrice);
@@ -166,7 +168,9 @@ async function loadPrice() {
 }
 
 async function loadStats() {
+  const forPool = state.pool;
   const s = await api(`/stats/${state.pool.pairKey}`);
+  if (state.pool !== forPool) return; // the pool changed while this loaded
   $("#p-stats").textContent = s.staleRate == null ? "no swaps yet" : `${(s.staleRate * 100).toFixed(1)}%`;
   $("#p-stats-sub").textContent = `built ${s.built} · stale ${s.stale} · rebuilt ${s.rebuilt} · failed ${s.failed} — counted by this API since ${new Date(s.since).toLocaleString()}, not read from the chain`;
 }
@@ -176,7 +180,9 @@ async function loadUnlocks() {
   const box = $("#unlocks");
   box.hidden = state.pool.pair.base.policy === "";
   if (box.hidden) return;
+  const forPool = state.pool;
   const u = await api(`/unlocks/${state.pool.pairKey}`);
+  if (state.pool !== forPool) return; // the pool changed while this loaded
   const unit = esc(baseL());
   $("#unlock-totals").innerHTML = `
     <dt>Claimable now</dt><dd>${fmt(u.claimable)} ${unit}</dd>
@@ -192,7 +198,9 @@ async function loadUnlocks() {
 async function loadDepth() {
   loadUnlocks().catch(fail);
   loadVesting().catch(fail);
+  const forPool = state.pool;
   const d = await api(`/depth/${state.pool.pairKey}`);
+  if (state.pool !== forPool) return; // the pool changed while this loaded
   const bins = d.bins;
   const val = (b) => Number(BigInt(b.base)) + Number((BigInt(b.quote) * SCALE) / BigInt(b.price)); // in base units
   const max = Math.max(1, ...bins.map(val));
@@ -378,7 +386,9 @@ async function loadVesting() {
     return;
   }
   $("#vesting-hint").textContent = `Locking ${baseL()}, the token of the ${state.pool.name} pool.`;
+  const forPool = state.pool;
   const u = await api(`/unlocks/${state.pool.pairKey}`);
+  if (state.pool !== forPool) return; // the pool changed while this loaded
   const unit = esc(baseL());
   $("#vesting-totals").innerHTML = `<dt>Still locked</dt><dd>${fmt(u.stillLocked)} ${unit}</dd><dt>Claimable now</dt><dd>${fmt(u.claimable)} ${unit}</dd><dt>Unlocking in 30 days</dt><dd>${fmt(u.unlocksIn30d)} ${unit}</dd>`;
   table.innerHTML = u.schedules.length
@@ -657,8 +667,10 @@ $("#cover-form").addEventListener("submit", async (ev) => {
 
 async function loadSolvency() {
   let c;
+  const forPool = state.pool;
   try {
     c = await api(`/cover/pool/${state.pool.pairKey}`);
+    if (state.pool !== forPool) return;
   } catch (e) {
     $("#solvency").innerHTML = `<p class="muted">Range Cover is not deployed for this pool (${esc(e.message)}).</p>`;
     return;
@@ -786,13 +798,17 @@ document.querySelectorAll("nav button").forEach((b) =>
     document.querySelectorAll("nav button").forEach((x) => x.classList.toggle("active", x === b));
     document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.id === "tab-" + b.dataset.tab));
     if (state.pool) useTokenPool(b.dataset.tab);
+    history.replaceState(null, "", "#" + b.dataset.tab);
   }),
 );
 $("#pool").addEventListener("change", (e) => selectPool(Number(e.target.value)));
 $("#connect").addEventListener("click", connect);
 
+// Open a screen from the address, e.g. #markets.
+const fromHash = () => document.querySelector(`nav button[data-tab="${location.hash.slice(1)}"]`)?.click();
+addEventListener("hashchange", fromHash);
 listWallets();
 setTimeout(listWallets, 800); // wallets inject window.cardano after load
-loadPools().catch(fail);
+loadPools().then(fromHash).catch(fail);
 listenEvents();
 setInterval(() => state.pool && refresh(), 30_000);

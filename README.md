@@ -28,6 +28,21 @@ Nothing here is audited. Range Cover is on-chain parametric cover: not insurance
 
 </details>
 
+## Five-minute tour
+
+No wallet needed for steps 1 to 4.
+
+1. **See the pool.** [Pool details](https://bintide-app.vercel.app/#pool): each bar is one bin, one UTxO at its own price. Orange bins sell ADA, green bins buy it, yellow is the current price.
+2. **Preview a swap.** [Swap](https://bintide-app.vercel.app/#swap): enter 10 and click **Preview swap**. You see what you get, the least you will accept, the fee, the price impact, the bins used and the quote's expiry.
+3. **Look at the cover pool.** [Cover pool](https://bintide-app.vercel.app/#solvency): underwriter capital, liabilities, utilisation and what underwriters can withdraw now.
+4. **Read the odds.** [Markets](https://bintide-app.vercel.app/#markets): a YES token priced in tUSD reads as a probability.
+5. **Sign one (optional).** Install Lace or Eternl, switch it to preprod, get test ADA from the Cardano testnet faucet, connect, and swap 1 ADA.
+6. **Check it on chain.** Every address below can be opened in a preprod explorer; [`docs/DEMO.md`](docs/DEMO.md) lists the demo transactions.
+
+| Pool details | Cover pool | Markets |
+|---|---|---|
+| ![Liquidity by bin](docs/img/pool.png) | ![Cover pool solvency](docs/img/solvency.png) | ![Markets](docs/img/markets.png) |
+
 ## What it does
 
 - **Bin pool** (`on-chain/validators/pool.ak`, `swap.ak`). Each bin is a UTxO at a fixed price on a geometric ladder, found by a beacon token. Swaps cross bins in order at each bin's fixed price; the fee stays in the bin. Deposits mint per-bin share tokens; a one-sided deposit away from the price is a limit order. Because bins are separate UTxOs, swaps in different price ranges do not contend for one pool UTxO.
@@ -44,11 +59,15 @@ Nothing here is audited. Range Cover is on-chain parametric cover: not insurance
 
 ## How to run it
 
+You need [just](https://just.systems), Node.js 22 or later and [Aiken](https://aiken-lang.org) 1.1.24.
+
 ```bash
 just build        # Aiken validators -> blueprint/plutus.json -> SDK, API and frontend
 just test         # Aiken unit tests, SDK unit tests, then the devnet end-to-end tests (Yaci DevKit)
 just frontend     # http://localhost:8787, for the chain in .env and the pools in off-chain/pools.json
 ```
+
+To run the app against preprod: copy `off-chain/.env.example` to `off-chain/.env.local`, set `DEMETER_API_KEY` to a Demeter preprod key, check that the root `.env` says `CARDANO_NETWORK=preprod` with `INDEXER_URL` blank, then run `just frontend`. Reading pools and building transactions needs no wallet secret.
 
 The root `.env` holds connection variables only (no secrets); `off-chain/.env.example` lists the secrets that go in the untracked `off-chain/.env.local`. The frontend and API take a Demeter preprod key (`DEMETER_API_KEY`) or a local devnet (`INDEXER_URL`).
 
@@ -97,6 +116,26 @@ What is not solved: no real governance token is designed (tGOV is a TESTNET FIXT
 Not our work, and used as published: the `cardano-init` scaffold (first commit), Aiken stdlib v4.0.0, IOG's contracts library (`input-output-hk/contracts-library-aiken` v0.1.0 and `@contracts-library/meshjs` 0.2.0, whose Settings, vesting and DAO validators ship precompiled), MeshJS 2.0.1, Yaci DevKit. Everything under `on-chain/validators`, `on-chain/lib/bintide`, `off-chain/src/bintide`, `off-chain/src/api`, `off-chain/web` and `off-chain/demo-client` was written during the hackathon. The team's working brief for its coding assistant is [`docs/BUILD_PROMPT.md`](docs/BUILD_PROMPT.md); decisions that changed it are in [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
 ## Architecture
+
+```mermaid
+flowchart LR
+  W[Browser wallet] -->|signs| App[Dashboard]
+  Agent[AI agent] -->|MCP| API
+  Dev[Your app] -->|HTTP or SDK| API
+  App --> API[BinTide API and SDK]
+  API -->|unsigned transactions| Chain[(Cardano preprod)]
+  subgraph Chain contracts
+    Pool[Bin pool: one UTxO per bin, share tokens]
+    Obs[Price observation]
+    Cover[Range Cover]
+    Treasury[DAO treasury]
+  end
+  Obs -->|reads bins| Pool
+  Cover -->|locks shares, reads| Obs
+  Pool -->|protocol fee| Treasury
+```
+
+The API never holds keys: every build returns a transaction for the user's wallet to sign.
 
 ```
 bintide/
