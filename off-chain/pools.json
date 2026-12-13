@@ -1,0 +1,96 @@
+[
+  {
+    "name": "ADA/tUSD",
+    "seed": {
+      "txHash": "3e0fb80759d022b7ca4b76b454759307cdbbf60a964f1bda555eadf8d8d97253",
+      "outputIndex": 3
+    },
+    "settings": {
+      "policyId": "b08098081d92030216f05830e5cf7defe8f1bab1ee1f699973382002",
+      "tokenName": "73657474696e6773",
+      "address": "addr_test1wzcgpxqgrkfqxqsk7pvrpew00hh73ud6k8hp76vewvuzqqst9rt8n"
+    },
+    "refScripts": {
+      "policy": {
+        "txHash": "8df2a2df4a13016b6777da85b3cfaf2ec6b3b134b639f1dfe5a4846c0b99e99b",
+        "outputIndex": 0
+      },
+      "spend": {
+        "txHash": "8df2a2df4a13016b6777da85b3cfaf2ec6b3b134b639f1dfe5a4846c0b99e99b",
+        "outputIndex": 1
+      },
+      "swap": {
+        "txHash": "8df2a2df4a13016b6777da85b3cfaf2ec6b3b134b639f1dfe5a4846c0b99e99b",
+        "outputIndex": 2
+      },
+      "stake": {
+        "txHash": "08f14d8fa140fe9c3d85f2900da1a022b1551497e64cbd7b3a578e0a8f6e19c2",
+        "outputIndex": 0
+      }
+    },
+    "stake": {
+      "operator": "7e60950a1d5e4c19f1e0468e99696cbdfa8e25045446117dcf815455"
+    },
+    "epoch": {
+      "originMs": 1654041600000,
+      "lengthMs": 432000000
+    },
+    "observation": {
+      "seed": {
+        "txHash": "72af901474a01ec5a8f6374a5661b41fd5aab5266acf598d129e440108b90270",
+        "outputIndex": 1
+      },
+      "kNear": 2,
+      "kFar": 10,
+      "maxWindowMs": 300000
+    },
+    "cover": {
+      "seed": {
+        "txHash": "fac1dc5cf5d2bdb3d12306f6218446c8a15190436eac5302bef2eee3172b6234",
+        "outputIndex": 1
+      },
+      "feedKey": "8c0893799e695e1c8a33115090c816cff412924d4a5ee014d39a667f07fb2eac",
+      "feedAddress": "addr_test1vp46lxe7t28ld920ex9qdspwcwryr2ydgfvrqfew6r2vm7g4fptlq",
+      "params": {
+        "graceMs": "86400000"
+      },
+      "stakeOperator": "7e60950a1d5e4c19f1e0468e99696cbdfa8e25045446117dcf815455"
+    },
+    "fixtures": {
+      "cd9f3fbbe84e79743ed815e0c3efad9b7ae1b335b7f8819302e5191474555344": "TESTNET FIXTURE",
+      "cd9f3fbbe84e79743ed815e0c3efad9b7ae1b335b7f8819302e5191474594553": "TESTNET FIXTURE",
+      "cd9f3fbbe84e79743ed815e0c3efad9b7ae1b335b7f8819302e5191474474f56": "TESTNET FIXTURE"
+    }
+  },
+  {
+    "name": "tYES/tUSD",
+    "seed": {
+      "txHash": "efcd243c2870f796323a7adb628eccba63f62182512233a4cc75fca9c2ff9e45",
+      "outputIndex": 1
+    },
+    "settings": {
+      "policyId": "b08098081d92030216f05830e5cf7defe8f1bab1ee1f699973382002",
+      "tokenName": "73657474696e6773",
+      "address": "addr_test1wzcgpxqgrkfqxqsk7pvrpew00hh73ud6k8hp76vewvuzqqst9rt8n"
+    },
+    "refScripts": {
+      "policy": {
+        "txHash": "a03953648b4017b82f327b7a3ef0726a334f9abcc1bcf7d29ebb1d511dbbfcdc",
+        "outputIndex": 0
+      },
+      "spend": {
+        "txHash": "a03953648b4017b82f327b7a3ef0726a334f9abcc1bcf7d29ebb1d511dbbfcdc",
+        "outputIndex": 1
+      },
+      "swap": {
+        "txHash": "a03953648b4017b82f327b7a3ef0726a334f9abcc1bcf7d29ebb1d511dbbfcdc",
+        "outputIndex": 2
+      }
+    },
+    "fixtures": {
+      "cd9f3fbbe84e79743ed815e0c3efad9b7ae1b335b7f8819302e5191474555344": "TESTNET FIXTURE",
+      "cd9f3fbbe84e79743ed815e0c3efad9b7ae1b335b7f8819302e5191474594553": "TESTNET FIXTURE",
+      "cd9f3fbbe84e79743ed815e0c3efad9b7ae1b335b7f8819302e5191474474f56": "TESTNET FIXTURE"
+    }
+  }
+]

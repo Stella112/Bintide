@@ -154,4 +154,4 @@ Primary build environment: a Docker container (`ubuntu:24.04`, `--init`, 3 GB me
 
 ## Card gateway fees (13 Dec 2026)
 
-- UNVERIFIED: the card-gateway fee quoted in the project description. https://paystack.com/pricing returned HTTP 403 (a bot check) to the web-fetch tool and to the in-app browser. BinTide ships no gateway figure; the checkout compares against terms the user enters.
+- Automated fetches of https://paystack.com/pricing got HTTP 403 (a bot check). After the user cleared the check in the in-app browser, the page was read on 13 Dec 2026 (Nigeria tab). It states: local card transactions "1.5% + NGN 100 capped at NGN 2,000", with the NGN 100 waived for transactions under NGN 2,500; settlement "the next working day (T+1)". Volume discounts exist, so this is the list price. The checkout pre-fills these terms (in naira; BinTide does not convert naira, which is outside this build).

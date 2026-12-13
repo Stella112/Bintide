@@ -312,13 +312,15 @@ export type SwapStats = { built: number; stale: number; rebuilt: number; failed:
 export type CheckoutDepth = { near: bigint; floor: bigint; ageMs: number; stale: boolean };
 
 /**
- * Item 8: a card gateway's fee on `amount`, from terms the caller supplies
- * (percentage in bps, a flat fee, a cap, all in the amount's unit). BinTide
- * ships no gateway's price list: the one in the project description could not
- * be verified (docs/VERIFIED.md).
+ * Item 8: a card gateway's fee on `amount` (percentage in bps, a flat fee
+ * waived below a threshold, a cap, all in the amount's unit).
  */
-export function gatewayFee(amount: bigint, terms: { bps: bigint; flat?: bigint; cap?: bigint }): bigint {
-  const fee = (amount * terms.bps + 9_999n) / 10_000n + (terms.flat ?? 0n);
+/** Paystack Nigeria, local cards, list price read from paystack.com/pricing on 13 Dec 2026 (VERIFIED.md). Kobo. */
+export const PAYSTACK_NG_LOCAL = { bps: 150n, flat: 10_000n, flatWaivedBelow: 250_000n, cap: 200_000n, settlement: "T+1" } as const;
+
+export function gatewayFee(amount: bigint, terms: { bps: bigint; flat?: bigint; flatWaivedBelow?: bigint; cap?: bigint }): bigint {
+  const waived = terms.flatWaivedBelow !== undefined && amount < terms.flatWaivedBelow;
+  const fee = (amount * terms.bps + 9_999n) / 10_000n + (waived ? 0n : (terms.flat ?? 0n));
   return terms.cap !== undefined && fee > terms.cap ? terms.cap : fee;
 }
 
@@ -358,6 +360,12 @@ export class BinTide {
     });
     this.quoteTtlMs = options.quoteTtlMs ?? 120_000;
     this.staleAfterMs = options.staleAfterMs ?? 3_600_000;
+  }
+
+  /** The pool's contract objects, for operators and tests (not one of the five public actions). */
+  async contracts(pair: Pair | string): Promise<{ pool: BinTidePool; observation?: BinTideObservation; cover?: BinTideCover }> {
+    const { e } = await this.resolve(pair);
+    return { pool: e.pool, observation: e.observation, cover: e.cover };
   }
 
   // ------------------------------------------------------- 1. discover

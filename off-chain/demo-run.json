@@ -1,0 +1,46 @@
+{
+  "network": "preprod",
+  "address": "addr_test1qplxp9g2r40ycx03uprgaxtfdj7l4r39q32yvytae7q4g4tnd4zdtdmjhce056q6h85zx0qsm5garjq0kj8mkl7jqltqtr9fa2",
+  "steps": [
+    {
+      "step": "swap",
+      "txHash": "c3782fe036d4ee471bbf379056fd1462d1b2069fa76a116a46c096924408c6c3",
+      "detail": "paid 20 tUSD (TESTNET FIXTURE), received 48.622227 ADA across 1 bins, fee 0.06 tUSD"
+    },
+    {
+      "step": "observation update",
+      "txHash": "4dfbfbd53cf65dddfe9fa4afb55895197e5be195bef7d47e2dc834ed86686150",
+      "detail": "time-weighted price observation, last price 0.410100501251 tUSD per ADA"
+    },
+    {
+      "step": "limit order",
+      "txHash": "25ba821aa51439b186b4c32032a03afca220ade60ff3908010a7fc29318b51f9",
+      "detail": "5 ADA offered in bin 5 (price 0.410100501251 tUSD per ADA)"
+    },
+    {
+      "step": "publish fixture price",
+      "txHash": "8231e224c223e1de1eecd7dcd680e8b7d280c2ea7f514866b34b0ed35ed6b331",
+      "detail": "TESTNET FIXTURE signed price 0.410100501251 tUSD per ADA (the pool's observed price)"
+    },
+    {
+      "step": "buy cover",
+      "txHash": "3a7d221221911bf7f3bebcc2f7938c72f84719a235250200fecd35ccf53a3b5d",
+      "detail": "cap 5 ADA, 80% of the shortfall, 7 days, premium 0.115 ADA, bins 0 to 2"
+    },
+    {
+      "step": "settle cover",
+      "txHash": "77e1209bfe09fbd00a1b482420eea6ff484eaba5bc7a478a0bf37a87434b065d",
+      "detail": "hold value 58.98498 ADA, redemption 58.98498 ADA, payout 0 ADA (the formula's result)"
+    },
+    {
+      "step": "buy cover (left active)",
+      "txHash": "7827b47c59eb92ee4ab4c59b6282859c52648c5a6625504d886c499d45fd4f74",
+      "detail": "cap 5 ADA, 7 days, premium 0.1525 ADA, bins 3 to 5"
+    },
+    {
+      "step": "prediction market: buy YES",
+      "txHash": "65cbb7c79755201cc71345b872a4cd9436b79073f32f699c8b805d495a346b9a",
+      "detail": "6 tUSD for 11.785452 tYES (TESTNET FIXTUREs); probability 50% -> 55%"
+    }
+  ]
+}

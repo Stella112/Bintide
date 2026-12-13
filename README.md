@@ -44,7 +44,8 @@ A protocol fee (5 bps in the demo, at most 1% by contract) on every swap's input
 
 - Pyth on Cardano was not verified in this session; cover uses a signed TESTNET FIXTURE price feed behind the same interface (D-28), replaceable without changing the cover logic.
 - Open security items are listed in [`docs/SECURITY.md`](docs/SECURITY.md): a very large number of bins above the price could make a reward sweep too big for one transaction; a DAO vote approves a script hash, so holders must check unrecognised options (the SDK flags them); dust bins use up the per-swap bin cap (a swap is never blocked, only split).
-- Built on 13 Dec 2026 (D-43 to D-48): a feed rebate from the treasury to whoever updates the price observation; volatility in the cover premium; the cover pool's ADA staked, with rewards swept into it; ADA deposited into staked bins counts from the next reward sweep; a DAO-voted treasury sell ladder into bins; a checkout that refuses below a depth floor and shows its full on-chain cost; swap stale/rebuild/fail counts in the API and dashboard. The card-gateway comparison takes the gateway's terms from the user: its published price list could not be fetched (UNVERIFIED in `docs/VERIFIED.md`). The swap counts are kept by the API server, not read from the chain.
+- Built on 13 Dec 2026 (D-43 to D-48): a feed rebate from the treasury to whoever updates the price observation; volatility in the cover premium; the cover pool's ADA staked, with rewards swept into it; ADA deposited into staked bins counts from the next reward sweep; a DAO-voted treasury sell ladder into bins; a checkout that refuses below a depth floor and shows its full on-chain cost; swap stale/rebuild/fail counts in the API and dashboard. The card-gateway comparison defaults to Paystack Nigeria's list price for local cards (1.5% + NGN 100, capped at NGN 2,000, settled T+1), read from paystack.com/pricing on 13 Dec 2026; BinTide does not convert naira. The swap counts are kept by the API server, not read from the chain.
+- Known limit (D-49): in a staked ADA pool, a bin created mid-epoch cannot take ADA until the next epoch's sweep (5 days on preprod); bins the epoch's sweep already stamped can.
 - Whether a Conway script stake credential must delegate its vote before withdrawing rewards is UNVERIFIED on preprod; on the devnet it withdrew without one ([`docs/VERIFIED.md`](docs/VERIFIED.md)).
 - The Yaci devnet on the 1.5-CPU test container has stalled during long full runs ([`docs/MEASUREMENTS.md`](docs/MEASUREMENTS.md), "Devnet reliability").
 
@@ -78,7 +79,36 @@ It serves the pages and the HTTP API from one process, for the chain in `.env` a
 
 <!-- deployment:start (written by `just -f off-chain/Justfile write-docs` from off-chain/deployment.json) -->
 
-Not deployed yet: this table is written from the real output of the deployment, never by hand.
+Copied from `off-chain/deployment.json`, the output of `just -f off-chain/Justfile deploy`. Every transaction of the deployment is listed there. tUSD, tYES and the price feed are TESTNET FIXTUREs minted and signed by this project.
+
+| What | Value |
+|---|---|
+| Network | preprod |
+| Deployed | 2026-12-13T07:57:45.739Z |
+| Deploying wallet | `addr_test1qplxp9g2r40ycx03uprgaxtfdj7l4r39q32yvytae7q4g4tnd4zdtdmjhce056q6h85zx0qsm5garjq0kj8mkl7jqltqtr9fa2` |
+| Settings (pause flag) address | `addr_test1wzcgpxqgrkfqxqsk7pvrpew00hh73ud6k8hp76vewvuzqqst9rt8n` |
+| Settings NFT policy id | `b08098081d92030216f05830e5cf7defe8f1bab1ee1f699973382002` |
+| Settings launch tx | `beebd27c2b968dba0ca8d0f37ea2aa0167c25f91e2e32583c6b6b7f1e5be6436` |
+| tUSD (TESTNET FIXTURE) unit | `cd9f3fbbe84e79743ed815e0c3efad9b7ae1b335b7f8819302e5191474555344` |
+| tYES (TESTNET FIXTURE) unit | `cd9f3fbbe84e79743ed815e0c3efad9b7ae1b335b7f8819302e5191474594553` |
+| Fixture token mint tx | `3bc7c37ca0669aebb80fe95f6499df2242b196d78a60b2c3c69c92419496ebac` |
+| ADA/tUSD: pool id (beacon and share policy id) | `315d2f18e9ce58815c4dd6f112706c380bad5ff29a839f1ac1c4c56d` |
+| ADA/tUSD: bin address | `addr_test1wpjckaacwge5tsyqs487fz7aq3fkznzgj9yw7atscxzgf2qqdr4x5` |
+| ADA/tUSD: swap script hash (withdraw-zero) | `a16ee9454d501303c347d506536fdf2fe357b2fac8e5720a011ed318` |
+| ADA/tUSD: reference scripts | policy `8df2a2df4a13016b6777da85b3cfaf2ec6b3b134b639f1dfe5a4846c0b99e99b#0`, spend `8df2a2df4a13016b6777da85b3cfaf2ec6b3b134b639f1dfe5a4846c0b99e99b#1`, swap `8df2a2df4a13016b6777da85b3cfaf2ec6b3b134b639f1dfe5a4846c0b99e99b#2` |
+| ADA/tUSD: create tx | `e85938385db0c0fea987f12b87d471273acf3202eaff8f352b517b0cf7f9aa1f` |
+| ADA/tUSD: observation script hash | `683c9ea490742642b7dcb28e09380bffaf78bb7845b2dfc8c6d38592` |
+| ADA/tUSD: observation address | `addr_test1wp5re84yjp6zvs4hmjeguzfcp0l6779m0pzm9h7gcmfctystptz82` |
+| ADA/tUSD: Range Cover script hash (cover pool, underwriter share and policy NFT policy id) | `183fd2469184486ef00bf9a28fd7d7643b4fb1d17498a796a4173658` |
+| ADA/tUSD: Range Cover address | `addr_test1xqvrl5jxjxzysmhsp0u69r7h6ajrkna3696f3fuk5stnvkq4zdcn3n5hje7xky47u5wju90hqgtvqyrktp9ahtzpttss29guug` |
+| ADA/tUSD: TESTNET FIXTURE price feed public key | `8c0893799e695e1c8a33115090c816cff412924d4a5ee014d39a667f07fb2eac` |
+| ADA/tUSD: TESTNET FIXTURE price feed address | `addr_test1vp46lxe7t28ld920ex9qdspwcwryr2ydgfvrqfew6r2vm7g4fptlq` |
+| ADA/tUSD: cover pool create and first underwriter deposit txs | `efcd243c2870f796323a7adb628eccba63f62182512233a4cc75fca9c2ff9e45`, `ff5234045ef82d77549947339fc3ac7cc3e5f27e5ac65511cf1446abda17e7d6` |
+| tYES/tUSD: pool id (beacon and share policy id) | `2366cac2846ad0aad881d7e584b14158849bc7b985da1df44f5c5ed0` |
+| tYES/tUSD: bin address | `addr_test1wqgne98xkuj0akztf9ucww2ln62nkne22e0mm9x6xjqz32s89k299` |
+| tYES/tUSD: swap script hash (withdraw-zero) | `a9502f64adf9f11aa74de6b7272922cbbedd30a6c7df622581f3724e` |
+| tYES/tUSD: reference scripts | policy `a03953648b4017b82f327b7a3ef0726a334f9abcc1bcf7d29ebb1d511dbbfcdc#0`, spend `a03953648b4017b82f327b7a3ef0726a334f9abcc1bcf7d29ebb1d511dbbfcdc#1`, swap `a03953648b4017b82f327b7a3ef0726a334f9abcc1bcf7d29ebb1d511dbbfcdc#2` |
+| tYES/tUSD: create tx | `ca898007a5449447f5cc51b6c5242f67284a75e63afabace03d99a37afb66b14` |
 
 <!-- deployment:end -->
 

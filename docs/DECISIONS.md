@@ -264,5 +264,11 @@ Each design decision or ambiguity, with the options, the recommendation, and its
 
 ## D-48 Checkout cost and swap statistics (13 Dec 2026)
 
-- **Item 8:** the checkout quote refuses when the observation's depth on the side consumed is below a floor (default twice the amount) or the observation is stale, and shows the full on-chain cost. The card-gateway comparison uses terms the user enters: the gateway's published price list could not be fetched (paystack.com returned HTTP 403 to automated and in-app browser fetches on 13 Dec 2026), so no gateway figure ships (VERIFIED.md, UNVERIFIED).
+- **Item 8:** the checkout quote refuses when the observation's depth on the side consumed is below a floor (default twice the amount) or the observation is stale, and shows the full on-chain cost. The card-gateway comparison defaults to Paystack Nigeria's published local-card terms (1.5% + NGN 100, waived under NGN 2,500, capped at NGN 2,000, T+1 settlement), read from paystack.com/pricing on 13 Dec 2026 (VERIFIED.md); the invoice is entered in naira for that line, since BinTide does not convert naira.
 - **Item 9:** the API counts swaps it built, found stale, rebuilt and failed (`GET /stats/{pair}`, dashboard card). Counted by the server since it started, not read from the chain.
+
+## D-49 Known limit of D-46, found on preprod (13 Dec 2026)
+
+- **Found:** the preprod demo run asked for an ADA deposit into a bin created after the deploy's reward sweep. The new bin has no stamp (`swept_epoch` 0), so the SDK asked for a sweep; the sweep must include every bin at or above the active bin (K-3), and a zero-reward sweep is refused for a bin already stamped in the epoch (K-8). So a bin created in the middle of an epoch cannot take ADA until the next epoch, which is 5 days on preprod and 10 minutes on the devnet. The devnet tests never saw it because its epochs are short.
+- **Not changed:** the fix is on chain (let a zero-reward sweep keep the stamp of bins already stamped, as long as some bin in it is stale, or the reward is positive), which would mean a redeploy; it is left for after the submission. Deposits into bins that the epoch's sweep already stamped, and one-sided deposits of the quote asset, are not affected.
+- **Demo:** the preprod demo's limit order uses the lowest bin above the price that this epoch's sweep already stamped.

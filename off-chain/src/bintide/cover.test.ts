@@ -67,3 +67,12 @@ describe("streamed payouts and the per-term cap (D-38)", () => {
     expect(decodeCoverDatum(u)).toEqual({ kind: "pool", ...d });
   });
 });
+
+describe("card gateway fee (item 8)", () => {
+  it("Paystack NG local list price: waived flat under NGN 2,500, capped at NGN 2,000 (kobo)", async () => {
+    const { gatewayFee, PAYSTACK_NG_LOCAL: P } = await import("./sdk.js");
+    expect(gatewayFee(200_000n, P)).toBe(3_000n); // NGN 2,000: 1.5% only
+    expect(gatewayFee(1_000_000n, P)).toBe(25_000n); // NGN 10,000: 150 + 100
+    expect(gatewayFee(100_000_000n, P)).toBe(200_000n); // NGN 1,000,000: capped
+  });
+});

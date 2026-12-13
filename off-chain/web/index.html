@@ -159,10 +159,12 @@
         <label>Invoice (tUSD) <input name="amount" required inputmode="decimal" placeholder="4200"></label>
         <label>Pay at most (ADA) <input name="maxIn" inputmode="decimal" placeholder="optional"></label>
         <label>Depth floor (tUSD near the price) <input name="depthFloor" inputmode="decimal" placeholder="default: 2 × invoice"></label>
-        <fieldset class="gateway"><legend>Compare with your card gateway (enter its published terms)</legend>
-          <label>Percentage <input name="gwPct" inputmode="decimal" placeholder="e.g. 1.5"></label>
-          <label>Flat fee (tUSD) <input name="gwFlat" inputmode="decimal" placeholder="optional"></label>
-          <label>Cap (tUSD) <input name="gwCap" inputmode="decimal" placeholder="optional"></label>
+        <fieldset class="gateway"><legend>Compare with a card gateway: Paystack Nigeria local cards, list price from paystack.com/pricing, read 13 Dec 2026</legend>
+          <label>Same invoice in naira <input name="gwNgn" inputmode="decimal" placeholder="e.g. 6,500,000"></label>
+          <label>Percentage <input name="gwPct" inputmode="decimal" value="1.5"></label>
+          <label>Flat fee (NGN) <input name="gwFlat" inputmode="decimal" value="100"></label>
+          <label>Flat fee waived below (NGN) <input name="gwWaive" inputmode="decimal" value="2500"></label>
+          <label>Cap (NGN) <input name="gwCap" inputmode="decimal" value="2000"></label>
         </fieldset>
         <label>Supplier address <input name="recipient" required placeholder="addr_test1…" size="40"></label>
         <button type="submit">Quote</button>

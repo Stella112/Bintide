@@ -1316,6 +1316,156 @@ const DEMO_MAX_BINS = 20;
     console.log(`[launch] raises up to ${plan.raises} tUSD units; locked ${JSON.stringify(minted, (_k, v) => (typeof v === "bigint" ? v.toString() : v))}`);
   }, 900_000);
 
+  // INVARIANTS E-16 (e2e_treasury_feed_and_ladder, D-43, D-47): on the demo
+  // deployment, a feed update after the interval takes the rebate from the
+  // treasury without a vote; then a DAO vote ladders treasury tUSD into two
+  // bins below the price, and the shares come back to the treasury.
+  it("e2e_treasury_feed_and_ladder: a feed update takes the rebate; a voted ladder puts treasury tUSD into bins", async () => {
+    const provider = new YaciProvider(indexerUrl, adminUrl);
+    const words = MeshWallet.brew() as string[];
+    const wallet = new MeshWallet({ networkId: 0, fetcher: provider, submitter: provider, key: { type: "mnemonic", words } });
+    await wallet.init();
+    const address = await wallet.getChangeAddress();
+    for (const ada of ["10", "10000", "10000"]) await topup(provider, address, ada);
+    await poll(() => provider.fetchAddressUTxOs(address), (u) => u.length >= 3, FUNDING_WAIT_S);
+    const network = await resolveNetwork(
+      { network: "preprod", networkId: 0, provider: { kind: "yaci", url: indexerUrl, adminUrl }, mnemonic: words },
+      provider,
+    );
+    const submit = async (b: BuiltTx) => {
+      await b.sign({ signers: [wallet] });
+      await b.submit().catch((e) => {
+        console.log("[ledger]", inspect(e, { depth: 8 }));
+        throw e;
+      });
+      await waitForTx(provider, b.txHash, address);
+      return b.txHash;
+    };
+    const { pools, deployment } = await deployDemo(
+      { provider, network, wallet, address, submit, feedKey: generateFeedKey(), graceMs: 3_600_000n, protocolFeeBps: 30n,
+        daoTimings: { draftLength: 90_000, votingLength: 150_000, tallyLength: 120_000 },
+        feedRebate: { rebate: 500_000n, minIntervalMs: 60_000 } },
+      "devnet",
+    );
+    expect(deployment.dao.feed).toEqual({ observationHash: deployment.pools[0]!.observation!.scriptHash, rebate: "500000", minIntervalMs: 60_000 });
+    const dao = new BinTideDao({ provider, network, wallet }, daoFromRecord(deployment.dao));
+    const sdk = new BinTide({ provider, network, wallet, pools });
+    const ada = (await sdk.discoverPools()).find((p) => p.name === "ADA/tUSD")!;
+    const { pool, observation } = await sdk.contracts(ada.pair);
+    const tUSD = deployment.tokens.tUSD;
+
+    // The treasury holds 20 ADA and 10 tUSD (TESTNET FIXTURE), sent as gifts.
+    await submit(
+      await new TxBuilder({ network, provider }).build(
+        [output({ address: dao.treasuryAddress, value: { lovelace: 20_000_000n, [tUSD]: 10_000_000n } })],
+        { payer: wallet },
+      ),
+    );
+    const t0 = (await dao.treasury()).assets;
+
+    // T-5: the rebate, once the interval has passed since the last update.
+    const last = (await observation!.fetch()).datum.lastUpdate;
+    await waitUntil(provider, Number(last) + 62_000);
+    const fed = await dao.updateFeed(observation!, address);
+    expect(fed.rebate).toBe(500_000n);
+    await submit(fed.built);
+    const t1 = (await dao.treasury()).assets;
+    expect(t1.lovelace).toBe(t0.lovelace! - 500_000n);
+    // Straight after, the interval has not passed: no rebate is offered.
+    expect((await dao.updateFeed(observation!, address)).rebate).toBe(0n);
+
+    // T-6: a ladder of 4 tUSD over the two bins just below the price.
+    const state = await pool.poolState();
+    const below = (await pool.bins()).map((b) => b.index).filter((i) => i < state.activeIndex).sort((a, b) => b - a).slice(0, 2);
+    expect(below).toHaveLength(2);
+    const terms = { poolId: pool.poolId, asset: { policy: tUSD.slice(0, 56), name: tUSD.slice(56) }, amount: 4_000_000n, bins: below };
+    const client = new TreasuryClient(dao, address);
+    const me = resolvePaymentKeyHash(address);
+    await submit(await client.lock(100n));
+    await submit(await client.lock(600n));
+    const [small, big] = (await dao.positions(me)).sort((a, b) => (a.stake < b.stake ? -1 : 1));
+    const { built, proposalId } = await dao.proposeLadder(small!, terms, address);
+    await submit(built);
+    let view = await dao.proposal(proposalId);
+    expect(view.recognised).toBe(true);
+    expect(view.options[1]!.meaning).toMatch(/^ladder 4000000 of /);
+    await submit(await dao.accept(proposalId, address));
+    await submit(await dao.vote(big!, proposalId, 1, address));
+    view = await dao.proposal(proposalId);
+    await waitUntil(provider, view.votingEnd + 2_000);
+    await submit(await dao.endVoting(proposalId, address));
+    await submit(await dao.tally(proposalId, address));
+    view = await dao.proposal(proposalId);
+    expect(view.datum.status).toEqual({ kind: "Tally", votes: [0n, 600n] });
+    await waitUntil(provider, view.tallyEnd + 2_000);
+    const binsBefore = await pool.bins();
+    await submit(await dao.executeLadder(proposalId, terms, pool, address));
+    const binsAfter = await pool.bins();
+    const t2 = (await dao.treasury()).assets;
+    expect(t2[tUSD]).toBe(t1[tUSD]! - 4_000_000n);
+    let added = 0n;
+    for (const i of below) {
+      const b0 = binsBefore.find((b) => b.index === i)!;
+      const b1 = binsAfter.find((b) => b.index === i)!;
+      added += b1.y - b0.y;
+      expect(t2[pool.poolId + shareName(i)]! > 0n).toBe(true);
+    }
+    expect(added).toBe(4_000_000n);
+    console.log(`[dao] rebate 500000 lovelace; ladder 4 tUSD into bins ${below.join(", ")}; treasury tUSD ${t1[tUSD]} -> ${t2[tUSD]}`);
+  }, 1_800_000);
+
+  // INVARIANTS E-17 (e2e_cover_staking_rewards, D-45), long: runs only with
+  // BINTIDE_LONG_E2E=1. The demo cover pool delegates to the devnet's pool,
+  // waits for its first rewards (up to 60 minutes) and sweeps them into the
+  // cover pool.
+  (process.env.BINTIDE_LONG_E2E === "1" ? it : it.skip)(
+    "e2e_cover_staking_rewards: the cover pool's ADA earns rewards and the sweep keeps them in the pool",
+    async () => {
+      const provider = new YaciProvider(indexerUrl, adminUrl);
+      const words = MeshWallet.brew() as string[];
+      const wallet = new MeshWallet({ networkId: 0, fetcher: provider, submitter: provider, key: { type: "mnemonic", words } });
+      await wallet.init();
+      const address = await wallet.getChangeAddress();
+      for (const ada of ["10", "10000", "10000"]) await topup(provider, address, ada);
+      await poll(() => provider.fetchAddressUTxOs(address), (u) => u.length >= 3, FUNDING_WAIT_S);
+      const network = await resolveNetwork(
+        { network: "preprod", networkId: 0, provider: { kind: "yaci", url: indexerUrl, adminUrl }, mnemonic: words },
+        provider,
+      );
+      const submit = async (b: BuiltTx) => {
+        await b.sign({ signers: [wallet] });
+        await b.submit();
+        await waitForTx(provider, b.txHash, address);
+        return b.txHash;
+      };
+      const genesis = `${process.env.HOME}/.yaci-cli/local-clusters/default/node/genesis/shelley-genesis.json`;
+      const devPool = Object.keys(JSON.parse(readFileSync(genesis, "utf8")).staking.pools)[0]!;
+      const { pools } = await deployDemo(
+        { provider, network, wallet, address, submit, feedKey: generateFeedKey(), graceMs: 3_600_000n, stakePool: devPool },
+        "devnet",
+      );
+      const sdk = new BinTide({ provider, network, wallet, pools });
+      const ada = (await sdk.discoverPools()).find((p) => p.name === "ADA/tUSD")!;
+      const cover = (await sdk.contracts(ada.pair)).cover!;
+      expect((await cover.stakeInfo())!.poolId).not.toBeNull();
+      let rewards = 0n;
+      for (let i = 0; i < 120 && rewards === 0n; i++) {
+        await wait(30_000);
+        rewards = (await cover.stakeInfo())!.rewards;
+      }
+      console.log(`[cover-staking] rewards ${rewards}`);
+      expect(rewards > 0n).toBe(true);
+      const lovelaceAt = async () => (await provider.fetchAddressUTxOs(cover.address)).reduce((a, u) => a + amountOf(u, "lovelace"), 0n);
+      const before = await lovelaceAt();
+      const swept = await cover.sweepRewards(address);
+      await submit(swept.built);
+      expect(swept.reward).toBe(rewards);
+      expect(await lovelaceAt()).toBe(before + rewards);
+      expect((await cover.stakeInfo())!.rewards).toBe(0n);
+    },
+    5_400_000,
+  );
+
   // INVARIANTS E-15 (e2e_dao_treasury, D-42): on the demo deployment (short
   // DAO stages), swaps pay the protocol fee to the DAO treasury script; the
   // treasury client (public SDK exports only) locks tGOV in two positions,

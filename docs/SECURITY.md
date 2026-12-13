@@ -94,6 +94,10 @@ All tests are in `on-chain/validators/observation.ak`; the devnet path is `e2e_o
 
 ## Last run
 
+On a fresh clone of commit `225911d` (13 Dec 2026, gate21): `just build` exit 0; `CARDANO_INIT_REQUIRE_DEVNET=1 just test` exit 0, all Aiken checks pass, off-chain 80 passed and 1 skipped (the long `e2e_staking_rewards`), including all 13 devnet tests (2,450 s). No devnet restart was needed.
+
+Earlier record:
+
 The phase 6 gate, on a fresh clone of commit `b9caf88`:
 
 - `just build`: exit 0.

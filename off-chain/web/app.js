@@ -482,13 +482,14 @@ $("#checkout-form").addEventListener("submit", async (ev) => {
     );
     // The card gateway's fee, from terms the user enters (BinTide ships none:
     // the figure in the project description could not be verified).
-    const pct = f.get("gwPct") ? Number(f.get("gwPct")) : null;
+    // The gateway's fee in naira on the same invoice (BinTide does not convert naira).
+    const num = (k) => Number(String(f.get(k) ?? "").replace(/,/g, ""));
     let gateway = null;
-    if (pct !== null && pct >= 0) {
-      const amt = BigInt(amount);
-      let g = (amt * BigInt(Math.round(pct * 100)) + 9999n) / 10000n + (f.get("gwFlat") ? toUnits(f.get("gwFlat")) : 0n);
-      if (f.get("gwCap") && g > toUnits(f.get("gwCap"))) g = toUnits(f.get("gwCap"));
-      gateway = g;
+    if (f.get("gwNgn") && f.get("gwPct")) {
+      const ngn = num("gwNgn");
+      let g = (ngn * num("gwPct")) / 100 + (f.get("gwWaive") && ngn < num("gwWaive") ? 0 : num("gwFlat") || 0);
+      if (f.get("gwCap") && g > num("gwCap")) g = num("gwCap");
+      gateway = `NGN ${g.toLocaleString(undefined, { maximumFractionDigits: 2 })} on NGN ${ngn.toLocaleString()}, settled next working day (T+1)`;
     }
     state.checkoutGateway = gateway;
     let html = `<dl class="kv">
@@ -499,7 +500,7 @@ $("#checkout-form").addEventListener("submit", async (ev) => {
       <dt>Bins used</dt><dd>${q.binsUsed}</dd>
       ${q.depth ? `<dt>Depth near the price</dt><dd>${fmt(q.depth.near)} ${esc(quoteL())} (floor ${fmt(q.depth.floor)}; feed updated ${Math.round(q.depth.ageMs / 60000)} min ago)</dd>` : ""}
       <dt>Network fee</dt><dd>shown after the build</dd>
-      ${gateway !== null ? `<dt>Your card gateway (your terms)</dt><dd>${fmt(gateway)} ${esc(quoteL())} on this invoice, before its own settlement delay</dd>` : ""}
+      ${gateway !== null ? `<dt>Card gateway (Paystack NG list price)</dt><dd>${esc(gateway)}</dd>` : ""}
       <dt>Bridge or naira conversion</dt><dd>not measured (outside this build)</dd>
       <dt>Valid until</dt><dd>${new Date(q.validUntil).toLocaleTimeString()}</dd>
     </dl>`;
@@ -519,7 +520,7 @@ $("#checkout-form").addEventListener("submit", async (ev) => {
             <dt>Cost</dt><dd>${fmt(built.quote.amountIn)} ADA, of which swap fee ${fmt(built.quote.fee)} ADA</dd>
             <dt>Network fee</dt><dd>${fmt(built.fee)} ADA, plus the minimum ADA the supplier's token output carries</dd>
             <dt>Full cost on chain</dt><dd>${fmt(BigInt(built.quote.amountIn) + BigInt(built.quote.protocolFee ?? 0) + BigInt(built.fee))} ADA for ${fmt(built.quote.amountOut)} ${esc(quoteL())} (swap, swap fee, protocol fee and network fee)</dd>
-            ${state.checkoutGateway != null ? `<dt>Card gateway (your terms)</dt><dd>${fmt(state.checkoutGateway)} ${esc(quoteL())}</dd>` : ""}
+            ${state.checkoutGateway != null ? `<dt>Card gateway (Paystack NG list price)</dt><dd>${esc(state.checkoutGateway)}</dd>` : ""}
             <dt>Off-ramp to naira</dt><dd>not measured (outside this build)</dd>
             <dt>Transaction</dt><dd class="mono">${esc(txHash)}</dd>
             <dt>Time</dt><dd>${new Date().toLocaleString()}</dd></dl></div>`;

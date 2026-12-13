@@ -20,6 +20,8 @@ import { type BuiltTx } from "@meshsdk/core";
 
 import { publishPrice } from "./deploy-demo.js";
 import { BinTide, type PoolRecord } from "./bintide/sdk.js";
+import { SweepNeeded } from "./bintide/pool.js";
+import { ladderPrice } from "./bintide/math.js";
 import { feedKeyFromPem } from "./fixture-feed.js";
 import { createWalletFromEnv, loadEnv, resolveNetwork, waitForTx } from "./node.js";
 
@@ -47,7 +49,10 @@ async function main() {
   const sdk = new BinTide({ provider, network, pools: records, wallet });
   const feedKey = feedKeyFromPem(readFileSync(keyFile, "utf8"));
 
-  const steps: Step[] = [];
+  // DEMO_RESUME=market: keep the steps already recorded in demo-run.json and
+  // run only the prediction-market step (a run that stopped there).
+  const resume = process.env.DEMO_RESUME === "market";
+  const steps: Step[] = resume ? (JSON.parse(readFileSync("demo-run.json", "utf8")) as { steps: Step[] }).steps : [];
   const save = () =>
     writeFileSync("demo-run.json", JSON.stringify({ network: target, address, steps }, null, 2) + "\n");
   const send = async (step: string, built: BuiltTx, detail: string) => {
@@ -69,6 +74,7 @@ async function main() {
   const target = loaded.env.provider.kind === "yaci" ? "devnet" : loaded.env.network;
   console.log(`Running the BinTide demo on ${target === "devnet" ? "a local devnet (INDEXER_URL is set in ../.env)" : `${target} through Demeter`} from ${address} ...`);
 
+  if (!resume) {
   // 1. Swap: 20 tUSD for ADA, through several bins.
   const swap = await sdk.quoteSwap({ pair: ada.pair, side: "buy", amount: 20_000_000n });
   if (!swap.fillable) throw new Error(`swap quote: ${swap.failure}`);
@@ -84,12 +90,37 @@ async function main() {
   await send("observation update", upd.built, `time-weighted price observation, last price ${px(upd.datum.lastPrice)} tUSD per ADA`);
 
   // 3. Limit order: sell 5 ADA at 0.43 tUSD or more (a bin above the range).
-  const limit = await sdk.quoteLimitOrder({ pair: ada.pair, side: "sell", price: 430_000_000_000n, amount: 5_000_000n });
+  // D-46: ADA deposited into a staked pool counts from the next reward sweep,
+  // so the pool asks for this epoch's sweep first (it moves nothing when no
+  // rewards were earned yet; it only stamps the epoch).
+  // A bin created now has no stamp, and a second zero-reward sweep in the same
+  // epoch is refused for bins already stamped (K-8), so the demo offers its 5
+  // ADA in the lowest bin above the price that this epoch's sweep already
+  // stamped. A preprod epoch lasts 5 days (docs/DESIGN.md, known limit).
+  const { pool: adaPool } = await sdk.contracts(ada.pair);
+  const adaState = await adaPool.poolState();
+  const stamped = (await adaPool.bins())
+    .filter((b) => b.index >= adaState.activeIndex && b.sweptEpoch > 0n)
+    .sort((x, y) => x.index - y.index)[0];
+  const limitPrice = stamped ? ladderPrice(adaState.config.basePriceNum, adaState.config.stepBps, stamped.index) : 430_000_000_000n;
+  const limitOrder = async () => {
+    const q = await sdk.quoteLimitOrder({ pair: ada.pair, side: "sell", price: limitPrice, amount: 5_000_000n });
+    if (!q.fillable) throw new Error(`limit order quote: ${q.failure}`);
+    try {
+      return await sdk.buildLimitOrder(q, address);
+    } catch (e) {
+      if (!(e instanceof SweepNeeded)) throw e;
+      const sweep = await (await sdk.contracts(ada.pair)).pool.sweep(address);
+      await send("reward sweep", sweep.built, `epoch stamp, reward ${fmt(sweep.reward)} ADA`);
+      return await sdk.buildLimitOrder(q, address);
+    }
+  };
+  const limit = await sdk.quoteLimitOrder({ pair: ada.pair, side: "sell", price: limitPrice, amount: 5_000_000n });
   if (!limit.fillable) throw new Error(`limit order quote: ${limit.failure}`);
-  let order = await sdk.buildLimitOrder(limit, address);
+  let order = await limitOrder();
   if (order.step === "addBin") {
     await send("limit order: create bin", order.built, `new bin ${limit.index} on the price ladder`);
-    order = await sdk.buildLimitOrder(await sdk.quoteLimitOrder({ pair: ada.pair, side: "sell", price: 430_000_000_000n, amount: 5_000_000n }), address);
+    order = await limitOrder();
   }
   await send("limit order", order.built, `5 ADA offered in bin ${limit.index} (price ${px(limit.price)} tUSD per ADA)`);
 
@@ -116,6 +147,8 @@ async function main() {
   const q2 = await sdk.quoteCover(positionId, week, 5_000_000n, { bins: [3, 4, 5], coverBps: 8_000n });
   if (!q2.fillable) throw new Error(`cover quote: ${q2.failure}`);
   await send("buy cover (left active)", await sdk.buildCoveredPosition(q2, address), `cap 5 ADA, 7 days, premium ${fmt(q2.premium)} ADA, bins 3 to 5`);
+
+  }
 
   // 6. The prediction market, through the demo client only.
   // The demo client lives outside this package's sources (it may import only

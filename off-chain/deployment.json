@@ -1,0 +1,183 @@
+{
+  "network": "preprod",
+  "deployedAt": "2026-12-13T07:57:45.739Z",
+  "wallet": "addr_test1qplxp9g2r40ycx03uprgaxtfdj7l4r39q32yvytae7q4g4tnd4zdtdmjhce056q6h85zx0qsm5garjq0kj8mkl7jqltqtr9fa2",
+  "fixtures": {
+    "cd9f3fbbe84e79743ed815e0c3efad9b7ae1b335b7f8819302e5191474555344": "TESTNET FIXTURE",
+    "cd9f3fbbe84e79743ed815e0c3efad9b7ae1b335b7f8819302e5191474594553": "TESTNET FIXTURE",
+    "cd9f3fbbe84e79743ed815e0c3efad9b7ae1b335b7f8819302e5191474474f56": "TESTNET FIXTURE",
+    "price feed": "TESTNET FIXTURE (Ed25519 key, public half below)"
+  },
+  "settings": {
+    "policyId": "b08098081d92030216f05830e5cf7defe8f1bab1ee1f699973382002",
+    "tokenName": "73657474696e6773",
+    "address": "addr_test1wzcgpxqgrkfqxqsk7pvrpew00hh73ud6k8hp76vewvuzqqst9rt8n",
+    "launchTx": "beebd27c2b968dba0ca8d0f37ea2aa0167c25f91e2e32583c6b6b7f1e5be6436",
+    "deployment": {
+      "seedUtxo": {
+        "txHash": "3e0fb80759d022b7ca4b76b454759307cdbbf60a964f1bda555eadf8d8d97253",
+        "outputIndex": 0
+      },
+      "authKeyHash": "7e60950a1d5e4c19f1e0468e99696cbdfa8e25045446117dcf815455",
+      "applyDelay": 0
+    }
+  },
+  "tokens": {
+    "tUSD": "cd9f3fbbe84e79743ed815e0c3efad9b7ae1b335b7f8819302e5191474555344",
+    "tYES": "cd9f3fbbe84e79743ed815e0c3efad9b7ae1b335b7f8819302e5191474594553",
+    "tGOV": "cd9f3fbbe84e79743ed815e0c3efad9b7ae1b335b7f8819302e5191474474f56",
+    "mintTx": "3bc7c37ca0669aebb80fe95f6499df2242b196d78a60b2c3c69c92419496ebac"
+  },
+  "dao": {
+    "settings": {
+      "seedUtxo": {
+        "txHash": "66146901f6025d4cfe6b2a36479139756a9dc52dcb93490713403d90893aaf70",
+        "outputIndex": 1
+      },
+      "authKeyHash": "7e60950a1d5e4c19f1e0468e99696cbdfa8e25045446117dcf815455",
+      "applyDelay": 0
+    },
+    "govToken": {
+      "policy": "cd9f3fbbe84e79743ed815e0c3efad9b7ae1b335b7f8819302e51914",
+      "name": "74474f56"
+    },
+    "thresholds": {
+      "create": "100",
+      "cosign": "1",
+      "accept": "100",
+      "vote": "1",
+      "execute": "500"
+    },
+    "timings": {
+      "draftLength": 600000,
+      "votingLength": 600000,
+      "tallyLength": 600000
+    },
+    "feed": {
+      "observationHash": "683c9ea490742642b7dcb28e09380bffaf78bb7845b2dfc8c6d38592",
+      "rebate": "500000",
+      "minIntervalMs": 600000
+    },
+    "launchTx": "52c2b10f66b3d0f6e89f80b2625f92ce99bee040a6b2c813f91ab5e9177f059d",
+    "treasuryAddress": "addr_test1wq0fcrnr8vs0y0c42u74w9s4kyp6dqpayxm5xu77ke2eryg83t7gx",
+    "treasuryHash": "1e9c0e633b20f23f15573d571615b103a6803d21b74373deb6559191",
+    "proposalHash": "7645af5072787b3710761ae66d0c4ef2e2410488d51d670e8344b214",
+    "stakeHash": "d6b6d173a4c6877d5bbf4b6dcc646b28fcfe33696b8e79ea39bea29b",
+    "voteHash": "1a14c94575703a27ddbeb27ca8a750fb845736d9851db98bba00dfb9",
+    "keepHash": "68168247a29646a05758913dbf312a703f08b3de6bab4adc86d4e1a6"
+  },
+  "pools": [
+    {
+      "name": "ADA/tUSD",
+      "poolId": "315d2f18e9ce58815c4dd6f112706c380bad5ff29a839f1ac1c4c56d",
+      "address": "addr_test1wpjckaacwge5tsyqs487fz7aq3fkznzgj9yw7atscxzgf2qqdr4x5",
+      "binAddress": "addr_test1xpjckaacwge5tsyqs487fz7aq3fkznzgj9yw7atscxzgf2rn9puuv9jtpst3adxyjsmlfhhu48wzuqhur5zv3mjtd53s8qvvus",
+      "stakeScriptHash": "732879c6164b0c171eb4c49437f4defca9dc2e02fc1d04c8ee4b6d23",
+      "rewardAddress": "stake_test17pejs7wxze9sc9c7knzfgdl5mm72nhpwqt7p6pxgae9k6gcv0f4ss",
+      "swapScriptHash": "a16ee9454d501303c347d506536fdf2fe357b2fac8e5720a011ed318",
+      "seed": {
+        "txHash": "3e0fb80759d022b7ca4b76b454759307cdbbf60a964f1bda555eadf8d8d97253",
+        "outputIndex": 3
+      },
+      "refScripts": {
+        "policy": {
+          "txHash": "8df2a2df4a13016b6777da85b3cfaf2ec6b3b134b639f1dfe5a4846c0b99e99b",
+          "outputIndex": 0
+        },
+        "spend": {
+          "txHash": "8df2a2df4a13016b6777da85b3cfaf2ec6b3b134b639f1dfe5a4846c0b99e99b",
+          "outputIndex": 1
+        },
+        "swap": {
+          "txHash": "8df2a2df4a13016b6777da85b3cfaf2ec6b3b134b639f1dfe5a4846c0b99e99b",
+          "outputIndex": 2
+        },
+        "stake": {
+          "txHash": "08f14d8fa140fe9c3d85f2900da1a022b1551497e64cbd7b3a578e0a8f6e19c2",
+          "outputIndex": 0
+        }
+      },
+      "txs": {
+        "deployScripts": "8df2a2df4a13016b6777da85b3cfaf2ec6b3b134b639f1dfe5a4846c0b99e99b",
+        "createPool": "e85938385db0c0fea987f12b87d471273acf3202eaff8f352b517b0cf7f9aa1f",
+        "addBin-5": "fe08efe88a4c02d536e528468d6a54db2dd146dd4908c425a19464137e5f5805",
+        "addBin-4": "a29b1fa772911d1ee82541790e118454defc9d59e98d0db1321c3a5dd4819ed1",
+        "addBin-3": "cda8615a1b0c45d6139898f4bc4ee8521e0584e0e9a37124c88643a3a0b45237",
+        "addBin-2": "3ee25a38383dd2312f52540ee800a7afb3735cf9ba792fbdaaa546e9e5053e91",
+        "addBin-1": "233dd48495de191f42dccbdd80e801499c640f35f8c1609231328101beb137e5",
+        "addBin0": "341ca15e6281bf5330ad5ac40aaff0b5a2d12a2114f2e4b1d03eb9a20a839b75",
+        "addBin1": "9d2192af00708f5379f7033aab285dd11dac509bb1e5e6510c159ef4bc40c128",
+        "addBin2": "7d750ae5096f841abee5a0d24d849c79b95af0a839a69085f1d8ddc837d070ce",
+        "addBin3": "02c58e2f7e4be0f9f50d8c2278b89a77b66df891bbbb5ceedbe57f3cbe32290e",
+        "addBin4": "527a0b31b4c4f671f1d64a89d3514f05409cdc5d36b7ba3dcf89003a5295621b",
+        "addBin5": "d0b44c41b7e6e7ba7ca6a694b831da62ace29ac36f44706c4e2d70e4e107ecea",
+        "sweep0": "b6138b2b1d5d417674ca8a79852c8958d8de5144f21db4b4b9af3c69f19aa5e4",
+        "deposit0": "2710a95c9fa957ebc2050c59662c7c4dd0fa6704ac861f17341a60437512b3f9",
+        "deposit1": "c3baa3d40d5aa4952afc639463b7692e15475e618fe59b4e9741dd1ef99a0621",
+        "deposit2": "66146901f6025d4cfe6b2a36479139756a9dc52dcb93490713403d90893aaf70",
+        "deposit3": "d3167b7c29373e08dd3306a82460055c326d919eb1e515e6fe90a12d4979fab9",
+        "deposit4": "1cdff61298f62220014f4f654489aefb5fdca9730296b985b5e1c76f5801155c",
+        "deposit5": "48d9229ab470325dd04f1dc74c3f5670d58fc98649eea1a76991fc6b35aae60d",
+        "deposit-5": "8f0c8f66b3a77af77733e5864c7d2a0398492428b77ff9c50dc55618b0cc12bf",
+        "deposit-4": "b9cc8d5d555628ba9d58fe666efdb622da141dcbb9132bbb3eefeca0cbb05fbc",
+        "deposit-3": "fbdb264216f7d5a5ffd6b812b5c22986fa508d1ddfecc7a80a3044b48c21fca5",
+        "deposit-2": "dd071297de4905e742cb88f3e1e089db37e033d5db7c946bbbdfcce501476f8b",
+        "deposit-1": "72af901474a01ec5a8f6374a5661b41fd5aab5266acf598d129e440108b90270",
+        "proposeFee": "b250fe8cb9f038f5631e50365de5d575c154780607726ec6353dac53278bdcb6",
+        "applyFee": "2eeede4992071fa818dbb1c763f24492eb2ffada371cd1e5b05a2b0197f0838c"
+      },
+      "observation": {
+        "scriptHash": "683c9ea490742642b7dcb28e09380bffaf78bb7845b2dfc8c6d38592",
+        "address": "addr_test1wp5re84yjp6zvs4hmjeguzfcp0l6779m0pzm9h7gcmfctystptz82",
+        "createTx": "fac1dc5cf5d2bdb3d12306f6218446c8a15190436eac5302bef2eee3172b6234"
+      },
+      "cover": {
+        "scriptHash": "183fd2469184486ef00bf9a28fd7d7643b4fb1d17498a796a4173658",
+        "address": "addr_test1xqvrl5jxjxzysmhsp0u69r7h6ajrkna3696f3fuk5stnvkq4zdcn3n5hje7xky47u5wju90hqgtvqyrktp9ahtzpttss29guug",
+        "feedKey": "8c0893799e695e1c8a33115090c816cff412924d4a5ee014d39a667f07fb2eac",
+        "feedAddress": "addr_test1vp46lxe7t28ld920ex9qdspwcwryr2ydgfvrqfew6r2vm7g4fptlq",
+        "createTx": "efcd243c2870f796323a7adb628eccba63f62182512233a4cc75fca9c2ff9e45",
+        "depositTx": "ff5234045ef82d77549947339fc3ac7cc3e5f27e5ac65511cf1446abda17e7d6",
+        "feedTx": "8dd0634e3b25b8e8d543ddfeaa661762cb7160b73da79ad438c8e6391dcc3d26"
+      }
+    },
+    {
+      "name": "tYES/tUSD",
+      "poolId": "2366cac2846ad0aad881d7e584b14158849bc7b985da1df44f5c5ed0",
+      "address": "addr_test1wqgne98xkuj0akztf9ucww2ln62nkne22e0mm9x6xjqz32s89k299",
+      "swapScriptHash": "a9502f64adf9f11aa74de6b7272922cbbedd30a6c7df622581f3724e",
+      "seed": {
+        "txHash": "efcd243c2870f796323a7adb628eccba63f62182512233a4cc75fca9c2ff9e45",
+        "outputIndex": 1
+      },
+      "refScripts": {
+        "policy": {
+          "txHash": "a03953648b4017b82f327b7a3ef0726a334f9abcc1bcf7d29ebb1d511dbbfcdc",
+          "outputIndex": 0
+        },
+        "spend": {
+          "txHash": "a03953648b4017b82f327b7a3ef0726a334f9abcc1bcf7d29ebb1d511dbbfcdc",
+          "outputIndex": 1
+        },
+        "swap": {
+          "txHash": "a03953648b4017b82f327b7a3ef0726a334f9abcc1bcf7d29ebb1d511dbbfcdc",
+          "outputIndex": 2
+        }
+      },
+      "txs": {
+        "deployScripts": "a03953648b4017b82f327b7a3ef0726a334f9abcc1bcf7d29ebb1d511dbbfcdc",
+        "createPool": "ca898007a5449447f5cc51b6c5242f67284a75e63afabace03d99a37afb66b14",
+        "addBin-2": "4dea806f8f2276bccd6b12b05383cfe24cdda8a07172693caad1394a64925492",
+        "addBin-1": "c268d46d065616b804f23762a9675c5458c9c19da6e9216cecaeb2ec6c8bf2ee",
+        "addBin0": "3979eb49b5688840a75ef38b94d9a604d8c55f4d5c531e8ea0c0b1925aa628b1",
+        "addBin1": "937c72b428861ededcee7b339960afdf96ff56a43af2b75b9f49cb83c4577d26",
+        "addBin2": "779c6ba4d89898ebde4cd2824d19ab867877301b625fa98fd83242ba37faa5cf",
+        "deposit0": "0b36c216b9a87de7401cc576d8c05956ec4fc14d87f65c92f2aff111a59d75c7",
+        "deposit1": "bc0b55ad78957b2c66faa11d89c5bb7ed2da5fbf9ca64dc1d8c8ddb52d9181f0",
+        "deposit2": "0a20a504d056435e5527ec3d4165ae94ae4497edbf0833e07b5ce5c5192fbfb1",
+        "deposit-2": "b4a49b8d5c86100d90d7f1fb4cc7ac1a9d6a8fcb0ab7054e3f6f77223b04f99f",
+        "deposit-1": "ee05cdb2832e182d69e38ba243415092b0c8b5843436f60a394df852eac6ea20"
+      }
+    }
+  ]
+}
