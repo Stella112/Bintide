@@ -1,0 +1,7 @@
+{
+  "base": "https://bintide-app.vercel.app",
+  "network": "preprod",
+  "step": "swap 1 tUSD for ADA via /build/swap and /submit",
+  "txHash": "2fbce66dd399f3cad6d4857d41d60f59a285afce76b1b0d5610cf9593eee96b1",
+  "at": "2026-12-13T16:14:39.273Z"
+}

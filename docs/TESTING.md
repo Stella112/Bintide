@@ -21,7 +21,7 @@ Every result below comes from a command run on 13 Dec 2026. Nothing here is audi
 | Devnet end-to-end, full run | 12 passed, 3 failed, 2 skipped (long tests, run with `BINTIDE_LONG_E2E=1`) |
 | Devnet rerun of the 3 failures | `e2e_dao_treasury` and `e2e_discovery_and_depth_floor` passed. `e2e_treasury_feed_and_ladder` completed its rebate and ladder steps, then hit the run's time limit |
 | Live check of the hosted app (https://bintide-app.vercel.app) | 32 of 32 passed, at 2026-12-13T15:50:28.098Z |
-| Real swap through the hosted app | Submitted to preprod, transaction `2fbce66dd399f3cad6d4857d41d60f59a285afce76b1b0d5610cf9593eee96b1` |
+| Real swap through the hosted app | Submitted and confirmed on preprod, transaction `2fbce66dd399f3cad6d4857d41d60f59a285afce76b1b0d5610cf9593eee96b1` |
 
 The three failures in the full run were environmental: one indexer error (`XMLHttpRequest is not defined` inside MeshJS's Yaci provider while the devnet's indexer had stalled) and two devnet faucet top-ups that failed ("Topup failed"). The watchdog log shows the indexer stuck and restarted during that run.
 
@@ -63,6 +63,16 @@ Reads and unsigned transaction builds only, against the preprod deployment in th
 | MCP: call get_pools | `POST /mcp` | pass |
 | MCP: no signing tool | `POST /mcp` | pass |
 | Safety: no secret file served | `GET /.env.local` | pass |
+
+## Price freshness
+
+A rerun of the live check at 16:20 UTC found checkout refusing with "the price observation is stale (73 min old)". That is the intended guard: a checkout needs an observation under 60 minutes old. Anyone can refresh it; `npx tsx src/observe.ts --every=45` (in `off-chain/`) keeps it fresh with the test wallet.
+
+## Try it with a browser wallet
+
+1. Install a CIP-30 wallet (Lace or Eternl), switch it to **preprod**, and get test ADA from the Cardano testnet faucet.
+2. Open https://bintide-app.vercel.app, choose the wallet and click **Connect wallet**.
+3. On **Swap**, enter 1, choose ADA, click **Preview swap**, then **Sign and swap** and approve in the wallet.
 
 ## Not tested
 
