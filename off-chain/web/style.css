@@ -94,8 +94,26 @@ nav button.minor { font-size: 13px; }
 nav button.minor:first-of-type { margin-left: auto; }
 .status.ok { background: #e3f1e8; border-radius: 8px; padding: 10px 12px; }
 
-/* The app is a tool: a dark bar, so it is never mistaken for the overview site. */
-header { background: var(--ink); border-bottom: 0; }
-header h1, header label { color: #fff; }
-header .tag, header .muted { color: #b9cdb6; }
-header .brand a { color: #e0a526; font-size: 14px; }
+/* Dashboard layout: a dark sidebar beside the working area, unlike the overview site. */
+body { display: grid; grid-template-columns: 220px minmax(0, 1fr); min-height: 100vh; }
+.side { background: var(--ink); color: #fff; padding: 18px 12px; display: flex; flex-direction: column; gap: 16px; position: sticky; top: 0; height: 100vh; overflow-y: auto; }
+.side .brand { display: block; padding: 0 8px; }
+.side .tag { color: #b9cdb6; font-size: 12.5px; }
+.side nav { display: flex; flex-direction: column; flex-wrap: nowrap; gap: 2px; padding: 0; }
+.side nav .group { font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: #8fa793; padding: 10px 8px 4px; }
+.side nav button { text-align: left; color: #e3ebe0; border: 0; border-radius: 8px; padding: 9px 10px; }
+.side nav button.active { background: var(--accent); color: #fff; }
+.side-links { margin-top: auto; display: flex; flex-direction: column; gap: 6px; padding: 0 8px; font-size: 13.5px; }
+.side-links a { color: #e0a526; }
+.content { min-width: 0; display: flex; flex-direction: column; }
+.content main { flex: 1; max-width: 1160px; width: 100%; }
+.kpis { margin-bottom: 18px; }
+main h2:first-child { margin-top: 0; }
+.tab { overflow-x: auto; }
+@media (max-width: 760px) {
+  body { display: block; }
+  .side { position: static; height: auto; }
+  .side nav { flex-direction: row; flex-wrap: wrap; }
+  .side nav .group { display: none; }
+  .side-links { flex-direction: row; gap: 14px; }
+}

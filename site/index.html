@@ -18,12 +18,12 @@
   .progress { position:fixed; inset:0 auto auto 0; height:5px; width:0; z-index:20; background:var(--teal); }
   header { position:sticky; top:0; z-index:10; display:flex; align-items:center; gap:26px; padding:14px max(20px,4vw); background:rgba(247,242,232,.92); backdrop-filter:blur(8px); }
   .logo { font-weight:800; letter-spacing:1px; font-size:20px; }
-  nav { display:flex; gap:22px; font-weight:600; font-size:14px; }
+  nav { display:flex; gap:18px; flex-wrap:wrap; font-weight:600; font-size:14px; }
   .spacer { flex:1; }
   .pill { display:inline-block; border-radius:14px; padding:10px 18px; font-weight:700; font-size:14px; border:0; cursor:pointer; font-family:inherit; }
   .dark { background:var(--ink); color:#fff; }
   .grad { background:var(--teal); color:#fff; }
-  @media (max-width:720px){ nav, header .dark { display:none; } }
+  @media (max-width:1000px){ nav, header .dark { display:none; } }
 
   .hero { position:relative; text-align:center; padding:90px 20px 80px; min-height:66vh; display:flex; flex-direction:column; align-items:center; justify-content:center; }
   h1 { font-family:Fraunces, Georgia, serif; font-weight:700; font-size:clamp(42px,7vw,88px); line-height:1.02; }
@@ -65,6 +65,7 @@
   .c5 { background:linear-gradient(170deg,#f2d3c4,#c8582c); }
   .c6 { background:linear-gradient(170deg,#efe7d5,#ddd0b2); }
   .tint { background:#ece4d1; }
+  #why, #solution { padding-bottom:40px; }
   .rev { border:1px solid var(--line); background:#fff; border-radius:24px; padding:26px; }
   .rev.core { background:var(--ink); color:#fff; border-color:var(--ink); grid-column:1/-1; display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:20px; }
   .tag { display:inline-block; font-size:11px; font-weight:800; letter-spacing:.6px; text-transform:uppercase; border-radius:999px; padding:4px 10px; background:var(--line); color:var(--ink); margin-bottom:10px; }
@@ -86,10 +87,10 @@
 <div class="progress" id="progress"></div>
 <header>
   <a class="logo" href="#top">BINTIDE</a>
-  <nav><a href="#how">How it works</a><a href="#money">Business model</a><a href="docs.html">Developer docs</a></nav>
+  <nav><a href="#problem">Problem</a><a href="#solution">Solution</a><a href="#how">How it works</a><a href="#who">Who it is for</a><a href="#money">Business model</a><a href="docs.html">Developer docs</a></nav>
   <span class="spacer"></span>
   <a class="pill dark" href="https://github.com/Stella112/Bintide">GitHub</a>
-  <a class="pill grad" href="#app">Use the app</a>
+  <a class="pill grad" href="https://bintide-app.vercel.app">Open the app</a>
 </header>
 
 <main id="top">
@@ -101,37 +102,68 @@
     <div class="tile" style="right:12%;top:54%;--r:-4deg;animation-delay:-3s;background:linear-gradient(160deg,#e0a526,#8a6414)"><i style="height:30%"></i><i style="height:45%"></i><i style="height:70%"></i></div>
     <div class="tile" style="right:3%;top:78%;--r:3deg;animation-delay:-5s;background:linear-gradient(160deg,#14261f,#1f6f54)"><i style="height:70%"></i><i style="height:40%"></i><i style="height:85%"></i></div>
 
-    <h1>Put liquidity<br>in <em>exact bins</em></h1>
-    <p class="lede">A Cardano pool where every price level is its own UTxO. Choose your prices, keep your fees, cover your position by formula.</p>
+    <h1>Choose the exact prices<br><em>your money trades at</em></h1>
+    <p class="lede">BinTide is a liquidity pool on Cardano. You swap tokens on it, or you put tokens in at the prices you pick and earn a fee when others trade there.</p>
 
-    <div class="cta"><a class="pill grad" href="#app">Use the app</a><a class="pill dark" href="docs.html">Read the developer docs</a></div>
-    <p class="note">You are reading the overview. It explains BinTide; it does not trade.</p>
+    <div class="cta"><a class="pill grad" href="https://bintide-app.vercel.app">Open the app</a><a class="pill dark" href="docs.html">Developer docs</a></div>
+    <p class="note">This page explains BinTide. The app, where you connect a wallet and trade, is a separate site. Test network only.</p>
   </div>
 
-  <section class="block" id="which">
-    <h2>Three places,<br><em>three jobs</em></h2>
+  <section class="block" id="why">
+    <h2>Why BinTide<br><em>exists</em></h2>
+    <p class="sub">A token exchange needs people to leave money in it so that others can trade. Those people are called liquidity providers. BinTide is built around what they need to know and control: at which prices their money is used, what it earned, and what they stand to lose.</p>
+  </section>
+
+  <div class="tint" id="problem">
+    <section class="block">
+      <h2>The<br><em>problem</em></h2>
+      <div class="cards">
+        <div class="rev"><span class="tag">Idle money</span><h3>Most of it sits where nobody trades</h3><p>A pool that spreads money over every price keeps much of it far from the current price, where it earns nothing and does little to steady a large swap.</p></div>
+        <div class="rev"><span class="tag">Risk</span><h3>Providers carry it alone</h3><p>When the price runs through your range, you are left holding mostly the token that lost value. You may end up worse off than if you had simply kept your tokens.</p></div>
+        <div class="rev"><span class="tag">Visibility</span><h3>Hard to see where you stand</h3><p>What is my position worth now? What did it earn? What happens if the price moves? These answers should not need a spreadsheet.</p></div>
+        <div class="rev"><span class="tag">Repeated work</span><h3>Every app builds its own market</h3><p>A shop checkout, a token launch or a prediction market each needs somewhere to trade, and each team has to build it again.</p></div>
+      </div>
+    </section>
+  </div>
+
+  <section class="block" id="solution">
+    <h2>The<br><em>solution</em></h2>
+    <p class="sub">One pool cut into small price levels called bins, with each bin stored separately on chain.</p>
     <div class="cards">
-      <div class="rev"><span class="tag">You are here</span><h3>This website</h3><p>Explains what BinTide is and how it could earn. No wallet, no trading.</p></div>
-      <div class="rev" id="app"><span class="tag">For traders and providers</span><h3>The app</h3><p>Where you connect a wallet, swap, add liquidity and buy cover. It is not hosted: run it on your computer from the repository, then open <strong>localhost:8787</strong>.</p><pre>just build
-just frontend</pre></div>
-      <div class="rev"><span class="tag">For builders</span><h3>Developer docs</h3><p>How to add BinTide to your own app: the HTTP API, the TypeScript SDK and every endpoint.</p><p><a class="link" href="docs.html">Open the docs &rarr;</a></p></div>
+      <div class="rev"><span class="tag">Idle money</span><h3>You choose the price</h3><p>Put tokens into the bins near the price, or any other price you pick. Each bin keeps the fees it earns.</p></div>
+      <div class="rev"><span class="tag">Risk</span><h3>Optional cover on your position</h3><p>Lock your shares, pay a premium, and be paid by a fixed formula if you end up worse off than holding, up to a cap. This is on-chain parametric cover, not insurance.</p></div>
+      <div class="rev"><span class="tag">Visibility</span><h3>A position screen</h3><p>What it is worth now, whether it is in range, a comparison with just holding, and price scenarios before they happen.</p></div>
+      <div class="rev"><span class="tag">Repeated work</span><h3>One SDK and API</h3><p>Other apps reuse the same pool to quote, build transactions, look up positions and buy cover.</p></div>
     </div>
   </section>
 
   <section class="block" id="how">
-    <h2>One pool,<br><em>many small ones</em></h2>
-    <p class="sub">Each bin holds its own reserves at a fixed price, so swaps in different price ranges do not queue for one UTxO.</p>
+    <h2>How it<br><em>works</em></h2>
+    <p class="sub">A bin is one price level. A swap uses the bin at the current price and moves to the next one when it runs out. You always see a preview, and nothing moves until your wallet signs.</p>
     <div class="cards">
-      <div class="card c1"><div class="big">Bins</div><h3>Provide at the prices you pick</h3><p>Deposits mint share tokens for each bin. The fee a bin earns stays in that bin.</p></div>
-      <div class="card c2"><div class="big">Swap</div><h3>Bins are crossed in order</h3><p>The contract refuses a swap that skips a bin with liquidity at a better price. A stale swap is rebuilt by the SDK.</p></div>
-      <div class="card c3"><div class="big">Limit</div><h3>One side is an order</h3><p>Deposit one asset away from the price and it converts when swaps reach it. No separate order contract.</p></div>
-      <div class="card c4"><div class="big">Cover</div><h3>On-chain parametric cover</h3><p>Lock your shares and be paid a formula of your shortfall against holding, up to a cap. It is not insurance.</p></div>
-      <div class="card c5"><div class="big">Unlock</div><h3>Launch tokens in the open</h3><p>Vesting schedules shown beside what the bids could buy. Vesting does not stop anyone selling.</p></div>
-      <div class="card c6"><div class="big">DAO</div><h3>A treasury only votes can spend</h3><p>Protocol fees land in a script treasury. A DAO vote can pay from it or ladder it into bins.</p></div>
+      <div class="card c1"><div class="big">Swap</div><h3>Exchange one token for another</h3><p>See what you get, the fee and the least you will accept before you sign.</p></div>
+      <div class="card c2"><div class="big">Earn</div><h3>Provide liquidity</h3><p>Add a token just beside today's price and earn the fee when people trade through it. Withdraw whenever you like, unless the shares are locked in cover.</p></div>
+      <div class="card c3"><div class="big">Limit</div><h3>Set your own price</h3><p>Deposit one token away from the price. It converts when swaps reach it.</p></div>
+      <div class="card c4"><div class="big">Cover</div><h3>Protect a position</h3><p>A formula pays part of your shortfall against holding, up to a cap. It can be delayed if price sources disagree.</p></div>
+      <div class="card c5"><div class="big">Pay</div><h3>Exact-amount checkout</h3><p>The payer spends one token; the recipient gets an exact amount of another, in one transaction.</p></div>
+      <div class="card c6"><div class="big">Launch</div><h3>Token launches and treasuries</h3><p>Release schedules anyone can check, and a treasury that only a DAO vote can spend.</p></div>
     </div>
   </section>
 
-  <div class="tint" id="money">
+  <div class="tint" id="who">
+    <section class="block">
+      <h2>Who it<br><em>is for</em></h2>
+      <div class="cards">
+        <div class="rev"><span class="tag">Traders</span><h3>Swapping tokens</h3><p>A clear preview with a price limit, and a fresh quote if the pool changes before you sign.</p></div>
+        <div class="rev"><span class="tag">Providers</span><h3>Earning on tokens you hold</h3><p>Control over prices, a view of your position, and cover if you want it. You can lose value.</p></div>
+        <div class="rev"><span class="tag">Developers</span><h3>Adding swaps to an app</h3><p>An HTTP API, a TypeScript SDK and on-chain helpers. <a class="link" href="docs.html">Read the docs &rarr;</a></p></div>
+        <div class="rev"><span class="tag">Projects and DAOs</span><h3>Launching and managing a token</h3><p>Visible unlock schedules and a treasury that sells gradually at prices the DAO approves.</p></div>
+        <div class="rev"><span class="tag">Importers and shops</span><h3>Paying a dollar-priced bill</h3><p>For example, a Lagos importer paying a supplier an exact dollar amount. Shown with a test token; converting to and from naira is not part of this build.</p></div>
+      </div>
+    </section>
+  </div>
+
+  <div id="money">
     <section class="block">
       <h2>How BinTide<br><em>makes money</em></h2>
       <p class="sub">One core revenue line. The rest are ideas until people show they will pay. Today, on a test network, it earns nothing.</p>
@@ -149,6 +181,12 @@ just frontend</pre></div>
       </div>
     </section>
   </div>
+
+  <section class="block" id="status">
+    <h2>Where it<br><em>stands</em></h2>
+    <p class="sub">A working build on the Cardano preprod test network, made for the Cardano DevX Hackathon. Tokens and the price feed are TESTNET FIXTUREs with no value. Nothing is audited. <a class="link" href="https://github.com/Stella112/Bintide">Read the code and the list of what is not done &rarr;</a></p>
+    <a class="pill grad" href="https://bintide-app.vercel.app">Open the app</a>
+  </section>
 
   <div class="closing" id="builders">
     <h2>Building something?</h2>

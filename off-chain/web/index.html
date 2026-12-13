@@ -3,19 +3,36 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>BinTide</title>
+  <title>BinTide Dashboard</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <header>
+  <aside class="side">
     <div class="brand">
-      <h1>BinTide App</h1>
-      <span class="tag">testnet &middot; connect a wallet to trade</span>
-      <a href="https://bintide.vercel.app" target="_blank" rel="noopener">About</a>
+      <h1>BinTide</h1>
+      <span class="tag">Dashboard &middot; testnet</span>
+    </div>
+    <nav>
+      <span class="group">Trade</span>
+      <button data-tab="swap" class="active">Swap</button>
+      <button data-tab="checkout">Checkout</button>
+      <span class="group">Earn</span>
+      <button data-tab="deposit">Provide liquidity</button>
+      <button data-tab="position">My position</button>
+      <span class="group">Data</span>
+      <button data-tab="pool">Pool details</button>
+      <button data-tab="solvency">Cover pool</button>
+    </nav>
+    <div class="side-links">
+      <a href="https://bintide.vercel.app" target="_blank" rel="noopener">What is BinTide?</a>
       <a href="https://bintide.vercel.app/docs" target="_blank" rel="noopener">Developer docs</a>
     </div>
+  </aside>
+
+  <div class="content">
+  <header>
+    <label>Pool <select id="pool"></select></label>
     <div class="controls">
-      <label>Pool <select id="pool"></select></label>
       <span id="wallet-box">
         <select id="wallet-list" aria-label="Wallet"></select>
         <button id="connect">Connect wallet</button>
@@ -29,21 +46,10 @@
     Range Cover is <strong>on-chain parametric cover</strong>: it pays a formula, it is not insurance, and nothing here is audited.
   </div>
 
-  <nav>
-    <button data-tab="swap" class="active">Swap</button>
-    <button data-tab="deposit">Provide liquidity</button>
-    <button data-tab="position">My position</button>
-    <button data-tab="checkout">Checkout</button>
-    <button data-tab="pool" class="minor">Pool details</button>
-    <button data-tab="solvency" class="minor">Cover pool</button>
-  </nav>
-
   <main>
     <div id="status" class="status" role="status" aria-live="polite"></div>
 
-    <!-- Pool depth and the two separate price signals -->
-    <section id="tab-pool" class="tab">
-      <div class="cards">
+      <div class="cards kpis">
         <div class="card">
           <h3>Pool price (active bin)</h3>
           <div class="big" id="p-active">&ndash;</div>
@@ -65,6 +71,10 @@
           <div class="muted" id="p-stats-sub"></div>
         </div>
       </div>
+
+    <!-- Pool depth and the two separate price signals -->
+    <section id="tab-pool" class="tab">
+      <h2>Pool details</h2>
       <p class="note">These are separate signals. The pool's own price is evidence about this pool only, not a universal oracle; the external price is a signed TESTNET FIXTURE feed.</p>
       <h2>Liquidity by bin</h2>
       <div id="depth" class="depth"></div>
@@ -139,6 +149,7 @@
 
     <!-- Position, stress scenarios and cover -->
     <section id="tab-position" class="tab">
+      <h2>My position</h2>
       <p class="muted" id="position-hint">Connect a wallet to see its position.</p>
       <div id="position"></div>
       <details class="advanced">
@@ -223,6 +234,7 @@
 
     <!-- Cover-pool solvency -->
     <section id="tab-solvency" class="tab">
+      <h2>Cover pool</h2>
       <div class="cards" id="solvency"></div>
       <p class="note">Capital backing active policies cannot be withdrawn by underwriters. No underwriter or admin key can block a valid settlement.</p>
     </section>
@@ -231,6 +243,7 @@
   <footer class="muted">
     Cardano test network (preprod or a local devnet) &middot; API: <a href="openapi.json">openapi.json</a> &middot; Unsigned transactions are built by the server and signed in your wallet; the server holds no keys.
   </footer>
+  </div>
   <script src="app.js"></script>
 </body>
 </html>
