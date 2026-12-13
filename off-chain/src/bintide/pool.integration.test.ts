@@ -1600,7 +1600,8 @@ const DEMO_MAX_BINS = 20;
     const found = await sdk.discoverPools(ada.pair);
     expect(found.map((p) => p.poolId)).toEqual([ada.poolId]);
     expect((await sdk.getPoolDepth(ada.pair)).largestBins.length).toBeGreaterThan(0);
-    expect(await sdk.discoverPools({ base: ada.pair.quote, quote: ada.pair.base })).toHaveLength(1);
+    // A pair is ordered (D-50): the reversed pair names another beacon.
+    expect(await sdk.discoverPools({ base: ada.pair.quote, quote: ada.pair.base })).toHaveLength(0);
 
     // D-51: the checkout goes through the depth guard ...
     const quote = await registry.quoteCheckout(ada.pair, "quote", 1_000_000n);
