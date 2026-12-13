@@ -60,6 +60,17 @@ frontend: api
 deploy *args: _install
     npm run --silent bundle-blueprint && npx tsx src/deploy.ts {{args}}
 
+# Run the demo on the deployment in pools.json (swap, observation update,
+# limit order, cover bought and settled, cover left active, a prediction-
+# market trade) and record every transaction hash in demo-run.json.
+demo-run: _install
+    npm run --silent bundle-blueprint && npx tsx src/demo-run.ts
+
+# Copy deployment.json into the README's address table and demo-run.json
+# into docs/DEMO.md (nothing typed by hand).
+write-docs: _install
+    npx tsx src/write-docs.ts
+
 # Publish a TESTNET FIXTURE price for the ADA/tUSD pool (tUSD per ADA, e.g.
 # 0.42; default: the pool's observed price). Cover settles only at a price
 # under 10 minutes old.

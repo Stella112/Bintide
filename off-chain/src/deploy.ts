@@ -78,10 +78,16 @@ async function main() {
     await waitForTx(provider, b.txHash, address, 600_000);
     return b.txHash;
   };
-  console.log(`Deploying the BinTide demo to ${devnet ? "a local devnet" : env.network} from ${address} ...`);
+  // A local devnet (INDEXER_URL set in ../.env) wins over Demeter: say which,
+  // and record it as "devnet" so its output is never mistaken for preprod.
+  const local = env.provider.kind === "yaci";
+  const target = local ? "devnet" : env.network;
+  console.log(
+    `Deploying the BinTide demo to ${local ? `a local devnet (INDEXER_URL is set in ../.env)` : `${env.network} through Demeter`} from ${address} ...`,
+  );
   const { pools, deployment } = await deployDemo(
-    { provider, network, wallet, address, submit, feedKey, graceMs: devnet ? 3_600_000n : 86_400_000n, log: (l) => console.log("  " + l) },
-    devnet ? "devnet" : env.network,
+    { provider, network, wallet, address, submit, feedKey, graceMs: local ? 3_600_000n : 86_400_000n, log: (l) => console.log("  " + l) },
+    target,
   );
   writeFileSync("pools.json", JSON.stringify(pools, null, 2) + "\n");
   writeFileSync("deployment.json", JSON.stringify(deployment, null, 2) + "\n");

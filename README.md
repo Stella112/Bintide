@@ -32,6 +32,24 @@ just frontend   # http://localhost:8787: pool depth, swap, deposit and limit ord
 
 It serves the pages and the HTTP API from one process, for the chain in `.env` and the pools in `off-chain/pools.json` (written by `just -f off-chain/Justfile deploy`). Connect a CIP-30 wallet set to a test network; the server builds unsigned transactions and never holds a key. tUSD, tYES and the external price feed are **TESTNET FIXTURE**s, labelled on every screen. Range Cover is on-chain parametric cover: not insurance, not audited.
 
+## Preprod deployment
+
+<!-- deployment:start (written by `just -f off-chain/Justfile write-docs` from off-chain/deployment.json) -->
+
+Not deployed yet: this table is written from the real output of the deployment, never by hand.
+
+<!-- deployment:end -->
+
+The demo run on this deployment, with every transaction hash, is in [docs/DEMO.md](docs/DEMO.md).
+
+To deploy your own copy (preprod only; the scripts refuse mainnet):
+
+1. Put a **test** wallet's `MNEMONIC` and a Demeter preprod `DEMETER_API_KEY` in `off-chain/.env.local` (gitignored; see `off-chain/.env.example`), keep `CARDANO_NETWORK=preprod` and `INDEXER_URL` empty in `.env`, and fund the wallet with test ADA from the [Cardano testnet faucet](https://docs.cardano.org/cardano-testnets/tools/faucet). A rehearsal on a devnet used about 470 ADA, most of it locked in the demo pools and 200 ADA of cover capital; fund at least 600.
+2. `just -f off-chain/Justfile deploy`: deploys Settings, the TESTNET FIXTURE tokens, both demo pools, the price observation and Range Cover; writes `off-chain/pools.json` and `off-chain/deployment.json`. It generates the TESTNET FIXTURE price feed key in `off-chain/feed-key.pem` (gitignored, never printed).
+3. `just -f off-chain/Justfile demo-run`: the demo transactions, recorded in `off-chain/demo-run.json`.
+4. `just -f off-chain/Justfile write-docs`: copies both files into this table and `docs/DEMO.md`.
+5. `just frontend`.
+
 ## Development
 
 `build`, `test`, and `clean` run from the top level. Some components also expose a long-running `dev` — a watch mode, a local devnet, or a REPL. Not every component has one (it's optional), so check with `just -f <dir>/Justfile --list` and run it directly, e.g. `just -f <dir>/Justfile dev`.

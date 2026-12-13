@@ -10,6 +10,7 @@
 
 import {
   mint,
+  output,
   resolveNativeScriptHash,
   resolvePaymentKeyHash,
   TxBuilder,
@@ -74,6 +75,26 @@ async function seedUtxo(ctx: DeployContext): Promise<UTxO> {
   return u;
 }
 
+/**
+ * A faucet funds a wallet with one UTxO, but each pool's create transaction
+ * spends a seed UTxO while another pays, and the scripts need collateral. So
+ * the wallet is first split into two small UTxOs (collateral) and five equal
+ * ones. Does nothing when the wallet already has five UTxOs of 50 ADA or more.
+ */
+async function splitWallet(ctx: DeployContext): Promise<string | undefined> {
+  const all = await ctx.provider.fetchAddressUTxOs(ctx.address);
+  if (all.filter((u) => amountOf(u, "lovelace") >= 50_000_000n).length >= 5) return undefined;
+  const total = all.reduce((t, u) => t + amountOf(u, "lovelace"), 0n);
+  const chunk = (total - 15_000_000n) / 5n;
+  if (chunk < 60_000_000n) throw new Error(`the wallet holds ${total / 1_000_000n} ADA; the demo deployment needs more (see the README)`);
+  const builder = new TxBuilder({ network: ctx.network, provider: ctx.provider });
+  const parts = [
+    ...[0, 1].map(() => output({ address: ctx.address, value: { lovelace: 5_000_000n } })),
+    ...[0, 1, 2, 3, 4].map(() => output({ address: ctx.address, value: { lovelace: chunk } })),
+  ];
+  return ctx.submit(await builder.build(parts, { payer: ctx.wallet }));
+}
+
 async function deployPool(ctx: DeployContext, settingsRef: PoolRecord["settings"]) {
   const seed = ref(await seedUtxo(ctx));
   const draft = new BinTidePool({ provider: ctx.provider, network: ctx.network, wallet: ctx.wallet }, { seed, settings: settingsRef });
@@ -93,6 +114,9 @@ async function deployPool(ctx: DeployContext, settingsRef: PoolRecord["settings"
 export async function deployDemo(ctx: DeployContext, networkName: string): Promise<{ pools: PoolRecord[]; deployment: Deployment }> {
   const log = ctx.log ?? (() => {});
   const wb = { provider: ctx.provider, network: ctx.network, wallet: ctx.wallet };
+
+  const splitTx = await splitWallet(ctx);
+  if (splitTx) log(`split the wallet into 7 UTxOs (${splitTx})`);
 
   // Settings (pause flag), unpaused, owned by this wallet's key.
   const launch = await launchSettings({ ...wb, applyDelay: 0 });
