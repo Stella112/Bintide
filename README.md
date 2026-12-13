@@ -123,8 +123,8 @@ flowchart LR
   Agent[AI agent] -->|MCP| API
   Dev[Your app] -->|HTTP or SDK| API
   App --> API[BinTide API and SDK]
-  API -->|unsigned transactions| Chain[(Cardano preprod)]
-  subgraph Chain contracts
+  API -->|unsigned transactions| SC
+  subgraph SC [Contracts on chain]
     Pool[Bin pool: one UTxO per bin, share tokens]
     Obs[Price observation]
     Cover[Range Cover]
