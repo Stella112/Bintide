@@ -23,13 +23,13 @@ import {
 
 import { type ChainAccess } from "./contract.js";
 import { launchSettings, ProtocolSettings, type SettingsDeployment } from "./settings.js";
-import { amountOf, ADA, BinTidePool, type OutRef, type PoolConfig } from "./bintide/pool.js";
+import { amountOf, ADA, BinTidePool, readEpochClock, SweepNeeded, type OutRef, type PoolConfig } from "./bintide/pool.js";
 import { BinTideObservation, DEMO_OBSERVATION } from "./bintide/observation.js";
 import { BinTideCover, DEMO_COVER, feedAddress } from "./bintide/cover.js";
 import { type PoolRecord } from "./bintide/sdk.js";
 import { type FeedKey, signFeed } from "./fixture-feed.js";
 import { chainTime } from "./settings.js";
-import { BinTideDao, daoToRecord, DEMO_DAO_THRESHOLDS, treasuryFeeCredential, type DaoRecord } from "./bintide/dao.js";
+import { BinTideDao, daoToRecord, DEMO_DAO_THRESHOLDS, DEMO_FEED_REBATE, treasuryFeeCredential, type DaoRecord, type FeedRebate } from "./bintide/dao.js";
 import type { ProposalTimingConfig } from "@contracts-library/meshjs";
 
 export type DeployContext = {
@@ -48,6 +48,8 @@ export type DeployContext = {
   protocolFeeBps?: bigint;
   /** D-42: the DAO's stage lengths in ms (default 10 minutes each). */
   daoTimings?: ProposalTimingConfig;
+  /** D-43: the feed rebate's amount and interval (default DEMO_FEED_REBATE). */
+  feedRebate?: Partial<Omit<FeedRebate, "observationHash">>;
   log?: (line: string) => void;
 };
 
@@ -112,7 +114,9 @@ async function splitWallet(ctx: DeployContext): Promise<string | undefined> {
 
 async function deployPool(ctx: DeployContext, settingsRef: PoolRecord["settings"], stake?: { operator: string }) {
   const seed = ref(await seedUtxo(ctx));
-  const draft = new BinTidePool({ provider: ctx.provider, network: ctx.network, wallet: ctx.wallet }, { seed, settings: settingsRef, stake });
+  // D-46: a staked pool's scripts take the chain's epoch clock.
+  const epoch = stake ? await readEpochClock(ctx.provider as never) : undefined;
+  const draft = new BinTidePool({ provider: ctx.provider, network: ctx.network, wallet: ctx.wallet }, { seed, settings: settingsRef, stake, epoch });
   const deployTx = await ctx.submit(await draft.deployScripts());
   const stakeTx = stake ? await ctx.submit(await draft.deployStakeScript()) : undefined;
   const deployed = [
@@ -131,8 +135,8 @@ async function deployPool(ctx: DeployContext, settingsRef: PoolRecord["settings"
     swap: byHash(s.swapHash),
     ...(s.stakeHash ? { stake: byHash(s.stakeHash) } : {}),
   };
-  const pool = new BinTidePool({ provider: ctx.provider, network: ctx.network, wallet: ctx.wallet }, { seed, settings: settingsRef, refScripts, stake });
-  return { pool, seed, refScripts, deployTx };
+  const pool = new BinTidePool({ provider: ctx.provider, network: ctx.network, wallet: ctx.wallet }, { seed, settings: settingsRef, refScripts, stake, epoch });
+  return { pool, seed, refScripts, deployTx, epoch };
 }
 
 export async function deployDemo(ctx: DeployContext, networkName: string): Promise<{ pools: PoolRecord[]; deployment: Deployment }> {
@@ -161,22 +165,15 @@ export async function deployDemo(ctx: DeployContext, networkName: string): Promi
   log(`TESTNET FIXTURE tokens tUSD, tYES, tGOV under ${policy} (${mintTx})`);
   const fixtures = { [policy + tusdName]: "TESTNET FIXTURE", [policy + yesName]: "TESTNET FIXTURE", [policy + govName]: "TESTNET FIXTURE" };
 
-  // D-42: the DAO (library stake/proposal/vote validators) and its treasury.
-  const daoLaunch = await BinTideDao.launch(wb, {
-    govToken: { policy, name: govName },
-    thresholds: DEMO_DAO_THRESHOLDS,
-    timings: ctx.daoTimings ?? { draftLength: 600_000, votingLength: 600_000, tallyLength: 600_000 },
-  });
-  const daoTx = await ctx.submit(daoLaunch.built);
-  const dao = new BinTideDao(wb, daoLaunch.deployment);
-  log(`DAO settings ${dao.scripts.settingsPolicy}, treasury ${dao.treasuryAddress} (${daoTx})`);
-
-  // Settings, unpaused, owned by this wallet's key; D-39: a protocol fee
-  // (default 5 bps) to the DAO treasury.
+  // Settings, unpaused, owned by this wallet's key. No protocol fee yet: the
+  // treasury it goes to needs the price observation, which needs the pool,
+  // which reads these Settings. Once the DAO exists, a Settings proposal sets
+  // the fee (D-39, D-43).
   const protocolFeeBps = ctx.protocolFeeBps ?? 5n;
-  const launch = await launchSettings({ ...wb, applyDelay: 0, protocolFeeBps, feeTo: treasuryFeeCredential(daoLaunch.deployment) });
+  const launch = await launchSettings({ ...wb, applyDelay: 0, protocolFeeBps: 0n });
   const launchTx = await ctx.submit(launch.built);
-  const settingsRef = new ProtocolSettings({ ...wb, deployment: launch.deployment }).ref;
+  const protocolSettings = new ProtocolSettings({ ...wb, deployment: launch.deployment });
+  const settingsRef = protocolSettings.ref;
   log(`settings ${settingsRef.address} (${launchTx})`);
 
   const deployment: Deployment = {
@@ -186,16 +183,7 @@ export async function deployDemo(ctx: DeployContext, networkName: string): Promi
     fixtures: { ...fixtures, "price feed": "TESTNET FIXTURE (Ed25519 key, public half below)" },
     settings: { ...settingsRef, launchTx, deployment: launch.deployment },
     tokens: { tUSD: policy + tusdName, tYES: policy + yesName, tGOV: policy + govName, mintTx },
-    dao: {
-      ...daoToRecord(daoLaunch.deployment),
-      launchTx: daoTx,
-      treasuryAddress: dao.treasuryAddress,
-      treasuryHash: dao.scripts.treasuryHash,
-      proposalHash: dao.scripts.proposalHash,
-      stakeHash: dao.scripts.stakeHash,
-      voteHash: dao.scripts.voteHash,
-      keepHash: dao.scripts.keepHash,
-    },
+    dao: undefined as unknown as DaoRecord, // set below, once the observation exists
     pools: [],
   };
   const records: PoolRecord[] = [];
@@ -204,7 +192,7 @@ export async function deployDemo(ctx: DeployContext, networkName: string): Promi
   {
     // D-40: the ADA/tUSD bins stake; this wallet's key chooses the stake pool.
     const stake = { operator: resolvePaymentKeyHash(ctx.address) };
-    const { pool, seed, refScripts, deployTx } = await deployPool(ctx, settingsRef, stake);
+    const { pool, seed, refScripts, deployTx, epoch } = await deployPool(ctx, settingsRef, stake);
     const config: PoolConfig = {
       base: ADA,
       quote: tusd,
@@ -225,7 +213,9 @@ export async function deployDemo(ctx: DeployContext, networkName: string): Promi
       log(`ADA/tUSD bins delegated to ${ctx.stakePool} (${txs.delegate})`);
     }
     for (const i of [-5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5]) txs[`addBin${i}`] = await ctx.submit(await pool.addBin(i));
-    for (const i of [0, 1, 2, 3, 4, 5]) txs[`deposit${i}`] = await ctx.submit(await pool.deposit(i, 20_000_000n, 0n));
+    // D-46: ADA goes into staked bins after this epoch's sweep (of nothing,
+    // for new bins); `depositSwept` runs it first when needed.
+    for (const i of [0, 1, 2, 3, 4, 5]) txs[`deposit${i}`] = await depositSwept(ctx, pool, i, 20_000_000n, 0n, txs);
     for (const i of [-5, -4, -3, -2, -1]) txs[`deposit${i}`] = await ctx.submit(await pool.deposit(i, 0n, 8_000_000n));
     log(`ADA/tUSD pool ${pool.poolId} at ${pool.address}`);
 
@@ -241,8 +231,14 @@ export async function deployDemo(ctx: DeployContext, networkName: string): Promi
       feedKey: ctx.feedKey.publicKeyHex,
       ...DEMO_COVER,
       graceMs: ctx.graceMs,
+      // D-45: underwriters' ADA stays staked; this wallet's key chooses the pool.
+      stakeOperator: stake.operator,
     });
     const coverTx = await ctx.submit(await cover.create());
+    if (ctx.stakePool) {
+      txs.delegateCover = await ctx.submit(await cover.delegate(ctx.stakePool));
+      log(`cover pool capital delegated to ${ctx.stakePool} (${txs.delegateCover})`);
+    }
     const depositTx = await ctx.submit((await cover.underwriterDeposit(200_000_000n)).built);
     // TESTNET FIXTURE price: the pool's observed price (ADA in tUSD), as lovelace per unit.
     const o = (await obs.fetch()).datum;
@@ -251,18 +247,52 @@ export async function deployDemo(ctx: DeployContext, networkName: string): Promi
     const feedTx = await ctx.submit(await cover.publishFeed(feed, feedAt));
     log(`cover pool ${cover.address} (${coverTx}); 200 ADA underwritten (${depositTx}); fixture price (${feedTx})`);
 
+    // D-42, D-43: the DAO (library stake/proposal/vote validators) and its
+    // treasury, which pays this pool's feed updaters a capped rebate.
+    const daoLaunch = await BinTideDao.launch(wb, {
+      govToken: { policy, name: govName },
+      thresholds: DEMO_DAO_THRESHOLDS,
+      timings: ctx.daoTimings ?? { draftLength: 600_000, votingLength: 600_000, tallyLength: 600_000 },
+      feed: { observationHash: obs.script.hash, ...DEMO_FEED_REBATE, ...(ctx.feedRebate ?? {}) },
+    });
+    const daoTx = await ctx.submit(daoLaunch.built);
+    const dao = new BinTideDao(wb, daoLaunch.deployment);
+    log(`DAO settings ${dao.scripts.settingsPolicy}, treasury ${dao.treasuryAddress} (${daoTx})`);
+    deployment.dao = {
+      ...daoToRecord(daoLaunch.deployment),
+      launchTx: daoTx,
+      treasuryAddress: dao.treasuryAddress,
+      treasuryHash: dao.scripts.treasuryHash,
+      proposalHash: dao.scripts.proposalHash,
+      stakeHash: dao.scripts.stakeHash,
+      voteHash: dao.scripts.voteHash,
+      keepHash: dao.scripts.keepHash,
+    };
+
+    // D-39: the protocol fee (default 5 bps) to the DAO treasury, through the
+    // Settings module's propose and apply.
+    if (protocolFeeBps > 0n) {
+      const proposal = await protocolSettings.propose({ paused: false, protocolFeeBps, feeTo: treasuryFeeCredential(daoLaunch.deployment) });
+      txs.proposeFee = await ctx.submit(proposal.built);
+      await waitForChain(ctx.provider, proposal.applyAfter + 1_000);
+      txs.applyFee = await ctx.submit(await protocolSettings.apply());
+      log(`protocol fee ${protocolFeeBps} bps to the treasury (${txs.proposeFee}, ${txs.applyFee})`);
+    }
+
     records.push({
       name: "ADA/tUSD",
       seed,
       settings: settingsRef,
       refScripts,
       stake,
+      epoch,
       observation: obsParams,
       cover: {
         seed: coverSeed,
         feedKey: ctx.feedKey.publicKeyHex,
         feedAddress: feedAt,
         params: { graceMs: ctx.graceMs.toString() },
+        stakeOperator: stake.operator,
       },
       fixtures,
     });
@@ -310,6 +340,38 @@ export async function deployDemo(ctx: DeployContext, networkName: string): Promi
   }
 
   return { pools: records, deployment };
+}
+
+/** Wait until the chain's time reaches `ms` (polling the latest block). */
+async function waitForChain(provider: DeployContext["provider"], ms: number): Promise<void> {
+  for (let i = 0; i < 400; i++) {
+    if ((await chainTime(provider as never)) >= ms) return;
+    await new Promise((r) => setTimeout(r, 3_000));
+  }
+  throw new Error(`the chain did not reach ${ms} in time`);
+}
+
+/**
+ * Deposit, first running this epoch's reward sweep when a staked bin needs it
+ * (D-46, K-7). The sweep's hash is recorded in `txs` as `sweep<epoch>`.
+ */
+export async function depositSwept(
+  ctx: Pick<DeployContext, "submit">,
+  pool: BinTidePool,
+  index: number,
+  dx: bigint,
+  dy: bigint,
+  txs?: Record<string, string>,
+): Promise<string> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await ctx.submit(await pool.deposit(index, dx, dy));
+    } catch (e) {
+      if (!(e instanceof SweepNeeded) || attempt >= 2) throw e;
+      const sweepTx = await ctx.submit((await pool.sweep()).built);
+      if (txs) txs[`sweep${Object.keys(txs).filter((k) => k.startsWith("sweep")).length}`] = sweepTx;
+    }
+  }
 }
 
 /** TESTNET FIXTURE: publish a new signed price for a pool, as `quotePerBase` (scaled 10^12). */

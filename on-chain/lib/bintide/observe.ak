@@ -15,6 +15,33 @@ use bintide/types.{PoolConfig, PoolDatum, PoolState}
 /// The observation's NFT name, "O".
 pub const nft_name: ByteArray = #"4f"
 
+/// D-44: the observation's volatility after an update: a moving average over
+/// about 8 updates of the price's move, in bps of the old price, rounded down.
+pub fn vol_next(old_vol: Int, old_price: Int, new_price: Int) -> Int {
+  let diff =
+    if new_price >= old_price {
+      new_price - old_price
+    } else {
+      old_price - new_price
+    }
+  let move =
+    if old_price > 0 {
+      diff * 10_000 / old_price
+    } else {
+      0
+    }
+  ( old_vol * 7 + move ) / 8
+}
+
+test vol_next_moves_toward_the_move() {
+  and {
+    vol_next(0, 1_000, 1_010) == 12,
+    vol_next(0, 1_010, 1_000) == 12,
+    vol_next(80, 1_000, 1_000) == 70,
+    vol_next(0, 0, 5) == 0,
+  }
+}
+
 pub type Reading {
   now: Int,
   price: Int,

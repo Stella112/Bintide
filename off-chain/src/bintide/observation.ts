@@ -20,6 +20,7 @@ import {
   TxBuilder,
   validity,
   type BuiltTx,
+  type PartEntry,
   type Payer,
   type Data,
   type UTxO,
@@ -55,7 +56,16 @@ export type Observation = {
   askFar: bigint;
   bidNear: bigint;
   bidFar: bigint;
+  /** D-44: measured volatility, a moving average of the price's move per update, in bps. */
+  volBps: bigint;
 };
+
+/** D-44, as `observe.vol_next` on chain: about an 8-update average of the move, in bps, rounded down. */
+export function volNext(oldVol: bigint, oldPrice: bigint, newPrice: bigint): bigint {
+  const diff = newPrice >= oldPrice ? newPrice - oldPrice : oldPrice - newPrice;
+  const move = oldPrice > 0n ? (diff * 10_000n) / oldPrice : 0n;
+  return (oldVol * 7n + move) / 8n;
+}
 
 // ---------------------------------------------------------------- script
 
@@ -81,7 +91,7 @@ export function observationScript(poolId: string, p: ObservationParams): { code:
 // ----------------------------------------------------------------- datum
 
 export function observationData(o: Observation): Data {
-  return mConStr0([o.poolId, o.lastUpdate, o.lastPrice, o.cumulative, o.askNear, o.askFar, o.bidNear, o.bidFar]);
+  return mConStr0([o.poolId, o.lastUpdate, o.lastPrice, o.cumulative, o.askNear, o.askFar, o.bidNear, o.bidFar, o.volBps]);
 }
 
 export function decodeObservation(u: UTxO): Observation {
@@ -97,6 +107,7 @@ export function decodeObservation(u: UTxO): Observation {
     askFar: n(5),
     bidNear: n(6),
     bidFar: n(7),
+    volBps: n(8),
   };
 }
 
@@ -131,15 +142,17 @@ export function observe(
   if (previous && now <= previous.lastUpdate) {
     throw new Error(`no time has passed since the last update (${previous.lastUpdate} ms)`);
   }
+  const lastPrice = ladderPrice(c.basePriceNum, c.stepBps, active);
   return {
     poolId,
     lastUpdate: now,
-    lastPrice: ladderPrice(c.basePriceNum, c.stepBps, active),
+    lastPrice,
     cumulative: previous ? previous.cumulative + previous.lastPrice * (now - previous.lastUpdate) : 0n,
     askNear,
     askFar,
     bidNear,
     bidFar,
+    volBps: previous ? volNext(previous.volBps, previous.lastPrice, lastPrice) : 0n,
   };
 }
 
@@ -243,12 +256,19 @@ export class BinTideObservation {
 
   /** Update the observation with the pool's current price and depth. Anyone may build it. */
   update = async (now?: number, payer?: Payer): Promise<{ built: BuiltTx; datum: Observation }> => {
+    const { parts, datum } = await this.updateParts(now);
+    const built = await this.builder.build(parts, { payer: this.payerOf(payer) });
+    return { built, datum };
+  };
+
+  /** The parts of an update, for a transaction that adds more (the feed rebate, D-43). */
+  updateParts = async (now?: number): Promise<{ parts: PartEntry[]; datum: Observation; previous: Observation }> => {
     const current = await this.fetch();
     const { from, until, pool, bins } = await this.reading(now);
     const datum = observe(pool, bins, BigInt(from), this.params.kNear, this.params.kFar, current.datum, this.pool.poolId);
     const value: Record<string, bigint> = {};
     for (const a of current.utxo.output.amount) value[a.unit] = BigInt(a.quantity);
-    const built = await this.builder.build(
+    const parts = (
       [
         spend.plutus({
           utxo: current.utxo,
@@ -264,9 +284,8 @@ export class BinTideObservation {
           datum: { type: "inline", data: observationData(datum) },
           label: "observation",
         }),
-      ],
-      { payer: this.payerOf(payer) },
+      ] as PartEntry[]
     );
-    return { built, datum };
+    return { parts, datum, previous: current.datum };
   };
 }

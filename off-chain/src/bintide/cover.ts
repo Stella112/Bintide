@@ -29,6 +29,10 @@ import {
   spend,
   TxBuilder,
   validity,
+  certificate,
+  scriptAddress,
+  serializeRewardAddress,
+  withdrawal,
   type BuiltTx,
   type Data,
   type Payer,
@@ -71,6 +75,8 @@ export type CoverParams = {
   ku: bigint;
   kw: bigint;
   kd: bigint;
+  /** D-44: premium weight of the observation's measured volatility. */
+  kv: bigint;
   divergenceBps: bigint;
   depthFloor: bigint;
   graceMs: bigint;
@@ -82,6 +88,12 @@ export type CoverParams = {
   vestMin: bigint;
   /** The contracts library's linear vesting script hash; defaults to the installed one. */
   vestingHash?: string;
+  /**
+   * D-45: not a script parameter. When set, the cover pool lives at an address
+   * whose stake credential is `cover_stake(cover hash, operator)`, so the
+   * underwriters' ADA is delegated and its rewards are swept into the capital.
+   */
+  stakeOperator?: string;
 };
 
 /** Lovelace a streamed-payout output holds at least (its minimum ADA, with margin). */
@@ -100,6 +112,7 @@ export const DEMO_COVER = {
   ku: 1n,
   kw: 2n,
   kd: 1n,
+  kv: 10n,
   divergenceBps: 500n,
   depthFloor: 10_000_000n,
   graceMs: 3_600_000n,
@@ -120,7 +133,7 @@ export function payout(hold: bigint, redeem: bigint, deductible: bigint, coverBp
   return p < cap ? p : cap;
 }
 
-export type PremiumModel = { r0: bigint; kt: bigint; ku: bigint; kw: bigint; kd: bigint };
+export type PremiumModel = { r0: bigint; kt: bigint; ku: bigint; kw: bigint; kd: bigint; kv: bigint };
 
 /** The premium MODEL (not an actuarial rate): `ceil(cap * rate / 10000)`, term rounded up to days. */
 export function premium(
@@ -130,10 +143,12 @@ export function premium(
   termMs: bigint,
   distanceBins: bigint,
   utilisationBps: bigint,
+  volBps = 0n,
 ): bigint {
-  if (widthBins < 1n || termMs <= 0n || distanceBins < 0n || cap <= 0n) throw new Error("premium: bad inputs");
+  if (widthBins < 1n || termMs <= 0n || distanceBins < 0n || cap <= 0n || volBps < 0n) throw new Error("premium: bad inputs");
   const termDays = (termMs + DAY_MS - 1n) / DAY_MS;
-  const rate = m.r0 + m.kt * termDays + (m.ku * utilisationBps) / 100n + (m.kw * 100n) / widthBins + (m.kd * 100n) / (1n + distanceBins);
+  const rate =
+    m.r0 + m.kt * termDays + (m.ku * utilisationBps) / 100n + (m.kw * 100n) / widthBins + (m.kd * 100n) / (1n + distanceBins) + (m.kv * volBps) / 100n;
   return (cap * rate + BPS - 1n) / BPS;
 }
 
@@ -209,6 +224,7 @@ export function coverScript(seed: OutRef, p: CoverParams): { code: string; hash:
         integer(p.ku),
         integer(p.kw),
         integer(p.kd),
+        integer(p.kv),
         integer(p.divergenceBps),
         integer(p.depthFloor),
         integer(p.graceMs),
@@ -221,6 +237,13 @@ export function coverScript(seed: OutRef, p: CoverParams): { code: string; hash:
     ],
     "JSON",
   );
+  return { code, hash: resolveScriptHash(code, LANGUAGE_VERSION) };
+}
+
+/** D-45: the cover pool's stake script, `cover_stake(cover hash, operator)`. Pure. */
+export function coverStakeScript(coverHash: string, operator: string): { code: string; hash: string } {
+  if (bundledBlueprint === null) throw new Error("No blueprint bundled: run the on-chain build, then the off-chain build.");
+  const code = applyParamsToScript(findValidator(bundledBlueprint, "cover_stake.withdraw"), [byteString(coverHash), byteString(operator)], "JSON");
   return { code, hash: resolveScriptHash(code, LANGUAGE_VERSION) };
 }
 
@@ -300,6 +323,7 @@ const R = {
   deposit: (poolOut: number) => mConStr0([BigInt(poolOut)]),
   withdraw: (poolOut: number) => mConStr1([BigInt(poolOut)]),
   underwrite: (poolOut: number, policyOut: number) => mConStr(2, [BigInt(poolOut), BigInt(policyOut)]),
+  sweepRewards: (poolOut: number) => mConStr(5, [BigInt(poolOut)]),
   settle: (poolOut: number, ownerOut: number, feedIx: number) => mConStr(3, [BigInt(poolOut), BigInt(ownerOut), BigInt(feedIx)]),
   hold: (policyOut: number, feedIx: number) => mConStr(4, [BigInt(policyOut), BigInt(feedIx)]),
 };
@@ -335,6 +359,8 @@ export type CoverQuote = {
   utilisationBps: bigint;
   widthBins: number;
   distanceBins: number;
+  /** D-44: the observation's measured volatility the premium used, in bps. */
+  volBps: bigint;
   /** POSIX ms: the purchase must land with this as its validity lower bound. */
   validFrom: number;
   validUntil: number;
@@ -391,8 +417,20 @@ export class BinTideCover {
   ) {
     this.script = coverScript(seed, params);
     this.builder = new TxBuilder({ network: input.network, provider: input.provider });
-    this.address = this.builder.scriptAddress({ code: this.script.code, version: LANGUAGE_VERSION });
+    this.stakeScript = params.stakeOperator ? coverStakeScript(this.script.hash, params.stakeOperator) : undefined;
+    const plain = this.builder.scriptAddress({ code: this.script.code, version: LANGUAGE_VERSION });
+    const networkId = plain.startsWith("addr_test") ? 0 : 1;
+    // D-45: the cover pool and policies sit at the cover script with the
+    // cover_stake script as stake credential, when the deployment stakes.
+    this.address = this.stakeScript
+      ? serializeAddressObj(scriptAddress(this.script.hash, this.stakeScript.hash, true), networkId)
+      : plain;
+    this.rewardAddress = this.stakeScript ? serializeRewardAddress(this.stakeScript.hash, true, networkId) : undefined;
   }
+
+  /** D-45: the cover_stake script and its reward address, when the cover pool stakes. */
+  readonly stakeScript: { code: string; hash: string } | undefined;
+  readonly rewardAddress: string | undefined;
 
   private payerOf(p?: Payer): Payer {
     const chosen = p ?? this.input.wallet;
@@ -492,9 +530,10 @@ export class BinTideCover {
     const from = args.now ?? (await chainTime(this.input.provider));
     const until = from + Number(this.params.maxWindowMs) - 1_000;
     const positions = [...args.positions].sort((a, b) => a.index - b.index);
-    const [state, cp] = await Promise.all([this.pool.poolState(), this.fetchPool()]);
+    const [state, cp, obs] = await Promise.all([this.pool.poolState(), this.fetchPool(), this.observation.fetch()]);
     const bins = await this.pool.bins(state.config);
     const entry = redeemOf(bins, positions);
+    const volBps = obs.datum.volBps;
     const first = positions[0]!.index, last = positions[positions.length - 1]!.index;
     const active = state.activeIndex;
     const distance = active < first ? first - active : active > last ? active - last : 0;
@@ -517,6 +556,7 @@ export class BinTideCover {
       utilisationBps,
       widthBins: width,
       distanceBins: distance,
+      volBps,
       validFrom: from,
       validUntil: until,
       dependsOn: [refOf(cp.utxo), refOf(state.utxo), ...positions.map((p) => refOf(bins.find((b) => b.index === p.index)!.utxo))],
@@ -525,7 +565,7 @@ export class BinTideCover {
     const failures: string[] = [];
     if (cp.capital <= 0n) failures.push("the cover pool has no capital");
     else {
-      q.premium = premium(this.params, args.cap, BigInt(width), args.termMs, BigInt(distance), utilisationBps);
+      q.premium = premium(this.params, args.cap, BigInt(width), args.termMs, BigInt(distance), utilisationBps, volBps);
       q.rateBps = (q.premium * BPS) / args.cap;
     }
     if (newReserved > cp.capital + q.premium) failures.push("the cover pool does not have the capacity for this cap");
@@ -579,6 +619,15 @@ export class BinTideCover {
           datum: { type: "inline", data: coverPoolData({ totalShares: 0n, reserved: 0n, period: 0n, sold: 0n }) },
           label: "coverPool",
         }),
+        // D-45: register the cover_stake credential (anyone may).
+        ...(this.stakeScript
+          ? [
+              certificate.stakeRegistration({
+                stake: { type: "SCRIPT", value: this.stakeScript.hash },
+                witness: { plutus: { code: this.stakeScript.code, version: LANGUAGE_VERSION }, redeemer: { data: mConStr0([]) } },
+              }),
+            ]
+          : []),
       ],
       { payer: this.payerOf(payer) },
     );
@@ -617,6 +666,53 @@ export class BinTideCover {
     value.lovelace = (value.lovelace ?? 0n) + delta;
     return output({ address: this.address, value, datum: { type: "inline", data: coverPoolData(datum) }, label: "coverPool" });
   }
+
+  // ---------------------------------------------- staked capital (D-45)
+
+  /** The cover_stake reward balance and delegation, when the cover pool stakes. */
+  stakeInfo = async () => {
+    if (!this.rewardAddress) return null;
+    try {
+      const a = await this.input.provider.fetchAccountInfo(this.rewardAddress);
+      return { rewardAddress: this.rewardAddress, rewards: BigInt(a.rewards ?? "0"), poolId: a.poolId ?? null, active: a.active };
+    } catch {
+      return { rewardAddress: this.rewardAddress, rewards: 0n, poolId: null, active: false };
+    }
+  };
+
+  /** Delegate the underwriters' ADA to `stakePool`. The operator signs. */
+  delegate = async (stakePool: string, payer?: Payer): Promise<BuiltTx> => {
+    const op = this.params.stakeOperator;
+    if (!op || !this.stakeScript) throw new Error("this cover pool does not stake");
+    return this.builder.build(
+      [
+        certificate.stakeDelegation({
+          stake: { type: "SCRIPT", value: this.stakeScript.hash },
+          pool: stakePool,
+          witness: { plutus: { code: this.stakeScript.code, version: LANGUAGE_VERSION }, redeemer: { data: mConStr0([]) } },
+        }),
+        guard.pubKey({ keyHash: op }),
+      ],
+      { payer: this.payerOf(payer) },
+    );
+  };
+
+  /** Sweep the whole reward balance into the cover pool's capital (K-6): every underwriter share gains. */
+  sweepRewards = async (payer?: Payer): Promise<{ built: BuiltTx; reward: bigint }> => {
+    const info = await this.stakeInfo();
+    if (!info || !this.stakeScript) throw new Error("this cover pool does not stake");
+    if (info.rewards <= 0n) throw new Error("no rewards to sweep yet");
+    const cp = await this.fetchPool();
+    const built = await this.builder.build(
+      [
+        this.poolSpend(cp.utxo, (tx) => R.sweepRewards(tx.output("coverPool"))),
+        withdrawal.plutus({ amount: info.rewards, script: { code: this.stakeScript.code, version: LANGUAGE_VERSION }, redeemer: { data: mConStr0([]) } }),
+        this.poolOut(cp.utxo, info.rewards, cp.datum),
+      ],
+      { payer: this.payerOf(payer) },
+    );
+    return { built, reward: info.rewards };
+  };
 
   /** Deposit `lovelace` of underwriter capital for shares, rounded down (V-10). */
   underwriterDeposit = async (lovelace: bigint, payer?: Payer): Promise<{ built: BuiltTx; minted: bigint }> => {
@@ -659,7 +755,8 @@ export class BinTideCover {
     if (refOf(cp.utxo).txHash !== q.dependsOn[0]!.txHash || refOf(cp.utxo).outputIndex !== q.dependsOn[0]!.outputIndex) {
       throw new Error("the cover pool moved since the quote: quote again");
     }
-    const state = await this.pool.poolState();
+    const [state, obs] = await Promise.all([this.pool.poolState(), this.observation.fetch()]);
+    if (obs.datum.volBps !== q.volBps) throw new Error("the pool's measured volatility changed since the quote: quote again");
     const bins = await this.pool.bins(state.config);
     const name = policyName(refOf(cp.utxo));
     const datum: PolicyDatum = {
@@ -687,6 +784,8 @@ export class BinTideCover {
         mint.plutus({ script: this.plutus, redeemer: { data: R.delegated() }, assets: { [name]: 1n } }),
         referenceInput({ utxo: state.utxo, label: "pool" }),
         ...q.positions.map((p) => referenceInput({ utxo: bins.find((b) => b.index === p.index)!.utxo, label: `bin${p.index}` })),
+        // D-44: the premium reads the pool's measured volatility.
+        referenceInput({ utxo: obs.utxo, label: "observation" }),
         validity({ from: q.validFrom, until: q.validUntil }),
         this.poolOut(cp.utxo, q.premium, { ...cp.datum, reserved: cp.datum.reserved + q.cap, ...this.sale(cp.datum, q.validFrom, q.cap) }),
         output({ address: this.address, value: locked, datum: { type: "inline", data: policyData(datum) }, label: "policy" }),

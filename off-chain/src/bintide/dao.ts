@@ -29,6 +29,7 @@ import {
   deserializeAddress,
   deserializeDatum,
   integer,
+  list,
   output,
   type PartEntry,
   type PlutusScript,
@@ -68,7 +69,8 @@ import {
 import { findValidator, LANGUAGE_VERSION } from "../contract.js";
 import { bundledBlueprint } from "../blueprint.generated.js";
 import { chainTime, settingsParams, type FeeCredential } from "../settings.js";
-import type { BinTideInput, OutRef } from "./pool.js";
+import { amountOf, unitOf, valueOf, type BinTideInput, type BinTidePool, type OutRef } from "./pool.js";
+import type { BinTideObservation } from "./observation.js";
 
 /** What identifies a deployed DAO. Everything else is derived from it. */
 export type DaoDeployment = {
@@ -78,7 +80,21 @@ export type DaoDeployment = {
   govToken: { policy: string; name: string };
   thresholds: ProposalThresholds;
   timings: ProposalTimingConfig;
+  /**
+   * D-43: the feed rebate. A transaction that updates the pool's price
+   * observation (`observationHash`) at least `minIntervalMs` after its last
+   * update may take up to `rebate` lovelace from the treasury, without a vote.
+   */
+  feed: FeedRebate;
 };
+
+export type FeedRebate = { observationHash: string; rebate: bigint; minIntervalMs: number };
+
+/** Demo feed rebate: 0.5 ADA at most once every 10 minutes. */
+export const DEMO_FEED_REBATE = { rebate: 500_000n, minIntervalMs: 600_000 } as const;
+
+/** D-47: a treasury ladder: `amount` of `asset` spread over `bins` of the pool `poolId`. */
+export type LadderTerms = { poolId: string; asset: { policy: string; name: string }; amount: bigint; bins: number[] };
 
 export type DaoScripts = {
   settings: PlutusScript;
@@ -108,6 +124,7 @@ export type DaoRecord = {
   stakeHash?: string;
   voteHash?: string;
   keepHash?: string;
+  feed: { observationHash: string; rebate: string; minIntervalMs: number };
 };
 
 export function daoToRecord(d: DaoDeployment): DaoRecord {
@@ -117,6 +134,7 @@ export function daoToRecord(d: DaoDeployment): DaoRecord {
     govToken: d.govToken,
     thresholds: { create: `${t.create}`, cosign: `${t.cosign}`, accept: `${t.accept}`, vote: `${t.vote}`, execute: `${t.execute}` },
     timings: d.timings,
+    feed: { observationHash: d.feed.observationHash, rebate: d.feed.rebate.toString(), minIntervalMs: d.feed.minIntervalMs },
   };
 }
 
@@ -127,6 +145,7 @@ export function daoFromRecord(r: DaoRecord): DaoDeployment {
     govToken: r.govToken,
     thresholds: { create: BigInt(t.create), cosign: BigInt(t.cosign), accept: BigInt(t.accept), vote: BigInt(t.vote), execute: BigInt(t.execute) },
     timings: r.timings,
+    feed: { observationHash: r.feed.observationHash, rebate: BigInt(r.feed.rebate), minIntervalMs: r.feed.minIntervalMs },
   };
 }
 
@@ -154,7 +173,13 @@ export function daoScripts(d: DaoDeployment): DaoScripts {
   const proposal = proposalScript(params);
   const vote = voteScript(params);
   const proposalHash = hashOf(proposal);
-  const treasury = plutus(applyParamsToScript(findValidator(blueprint(), "treasury.treasury.spend"), [builtinByteString(proposalHash)], "JSON"));
+  const treasury = plutus(
+    applyParamsToScript(
+      findValidator(blueprint(), "treasury.treasury.spend"),
+      [builtinByteString(proposalHash), builtinByteString(d.feed.observationHash), integer(Number(d.feed.rebate)), integer(d.feed.minIntervalMs)],
+      "JSON",
+    ),
+  );
   const treasuryHash = hashOf(treasury);
   const keep = plutus(
     applyParamsToScript(findValidator(blueprint(), "treasury_keep.withdraw"), [builtinByteString(proposalHash), builtinByteString(treasuryHash)], "JSON"),
@@ -173,6 +198,32 @@ export function daoScripts(d: DaoDeployment): DaoScripts {
     keep,
     keepHash: hashOf(keep),
   };
+}
+
+/** D-47: the treasury-ladder effect of the DAO in `d` for `t`. */
+export function ladderScript(d: DaoDeployment | DaoScripts, t: LadderTerms): PlutusScript {
+  const s = "treasuryHash" in d ? d : daoScripts(d);
+  return plutus(
+    applyParamsToScript(
+      findValidator(blueprint(), "treasury_ladder.withdraw"),
+      [
+        builtinByteString(s.proposalHash),
+        builtinByteString(s.treasuryHash),
+        builtinByteString(t.poolId),
+        builtinByteString(t.asset.policy),
+        builtinByteString(t.asset.name),
+        integer(Number(t.amount)),
+        list(t.bins.map((b) => integer(b))),
+      ],
+      "JSON",
+    ),
+  );
+}
+
+/** Split `amount` over `n` bins: equal parts, the remainder to the first. */
+export function splitLadder(amount: bigint, n: number): bigint[] {
+  const each = amount / BigInt(n);
+  return Array.from({ length: n }, (_, i) => (i === 0 ? amount - each * BigInt(n - 1) : each));
 }
 
 /** The "pay `to` `lovelace`" effect of the DAO in `d`. */
@@ -288,7 +339,7 @@ export class BinTideDao {
    */
   static async launch(
     input: BinTideInput,
-    args: { govToken: DaoDeployment["govToken"]; thresholds: ProposalThresholds; timings: ProposalTimingConfig; applyDelay?: number },
+    args: { govToken: DaoDeployment["govToken"]; thresholds: ProposalThresholds; timings: ProposalTimingConfig; applyDelay?: number; feed: FeedRebate },
   ): Promise<{ built: BuiltTx; deployment: DaoDeployment }> {
     const builder = new TxBuilder({ network: input.network, provider: input.provider });
     const { utxos, changeAddress } = await builder.readPayer(input.wallet!);
@@ -300,6 +351,7 @@ export class BinTideDao {
       govToken: args.govToken,
       thresholds: args.thresholds,
       timings: args.timings,
+      feed: args.feed,
     };
     const s = daoScripts(deployment);
     const networkId = typeof input.network === "string" && input.network === "mainnet" ? 1 : 0;
@@ -408,16 +460,18 @@ export class BinTideDao {
       meaning:
         hash === this.scripts.keepHash
           ? "keep the treasury"
-          : terms && hash === hashOf(payoutScript(this.scripts, terms.to, terms.lovelace))
+          : terms && "to" in terms && hash === hashOf(payoutScript(this.scripts, terms.to, terms.lovelace))
             ? `pay ${terms.lovelace} lovelace to key ${terms.to}`
-            : "UNRECOGNISED script: do not vote for it unless you have checked it",
+            : terms && "bins" in terms && hash === hashOf(ladderScript(this.scripts, terms))
+              ? `ladder ${terms.amount} of ${terms.asset.policy}${terms.asset.name} into bins ${terms.bins.join(", ")} of pool ${terms.poolId}; shares back to the treasury`
+              : "UNRECOGNISED script: do not vote for it unless you have checked it",
     }));
     return { id, utxo: u, datum, stage, draftEnd, votingEnd, tallyEnd, options, recognised: options.every((o) => !o.meaning.startsWith("UNRECOGNISED")) };
   }
 
   /** The terms a proposal claims (from its proposer or an indexer); checked against its hashes. */
-  private readonly claimedTerms = new Map<string, { to: string; lovelace: bigint }>();
-  claimTerms(proposalId: string, terms: { to: string; lovelace: bigint }) {
+  private readonly claimedTerms = new Map<string, { to: string; lovelace: bigint } | LadderTerms>();
+  claimTerms(proposalId: string, terms: { to: string; lovelace: bigint } | LadderTerms) {
     this.claimedTerms.set(proposalId, terms);
   }
 
@@ -453,6 +507,103 @@ export class BinTideDao {
     return this.propose(position, results, now, payer, payout, { to, lovelace });
   }
 
+  /** D-47: propose a treasury ladder; option 0 keeps the treasury. */
+  async proposeLadder(position: StakePosition, terms: LadderTerms, payer: string): Promise<{ built: BuiltTx; proposalId: string }> {
+    if (terms.amount <= 0n || terms.bins.length === 0) throw new Error("a ladder needs an amount and at least one bin");
+    const now = await chainTime(this.input.provider);
+    const effect = ladderScript(this.scripts, terms);
+    return this.propose(position, [this.scripts.keepHash, hashOf(effect)], now, payer, effect, terms);
+  }
+
+  /** The treasury's UTxOs and their total. */
+  private async treasuryHoldings(): Promise<{ held: UTxO[]; total: Record<string, bigint> }> {
+    const held = await this.input.provider.fetchAddressUTxOs(this.treasuryAddress);
+    const total: Record<string, bigint> = {};
+    for (const u of held) for (const a of u.output.amount) total[a.unit] = (total[a.unit] ?? 0n) + BigInt(a.quantity);
+    return { held, total };
+  }
+
+  /**
+   * D-47: close a ladder poll. When the ladder won above `execute`, the
+   * treasury's `amount` goes into the approved bins of `pool` (one-sided, by
+   * the pool's own deposit rules) and the shares come back to the treasury
+   * (T-6). Otherwise it closes as `execute` would.
+   */
+  async executeLadder(proposalId: string, terms: LadderTerms, pool: BinTidePool, payer: string): Promise<BuiltTx> {
+    const p = await this.proposal(proposalId);
+    const effect = ladderScript(this.scripts, terms);
+    const won = this.winner(p);
+    if (won === null || won === 0) return this.execute(proposalId, { to: "", lovelace: 0n }, payer);
+    if (hashOf(effect) !== p.datum.results[won]) throw new Error("these terms are not the winning option's");
+    if (terms.poolId !== pool.poolId) throw new Error("the ladder names another pool");
+    const state = await pool.poolState();
+    const unit = terms.asset.policy === "" ? "lovelace" : terms.asset.policy + terms.asset.name;
+    const isQuote = unitOf(state.config.quote) === unit;
+    const isBase = unitOf(state.config.base) === unit;
+    if (!isQuote && !isBase) throw new Error("the ladder's asset is not one of the pool's");
+    const amounts = splitLadder(terms.amount, terms.bins.length);
+    const { parts, minted } = await pool.ladderParts(
+      terms.bins.map((index, k) => ({ index, dx: isBase ? amounts[k]! : 0n, dy: isQuote ? amounts[k]! : 0n })),
+    );
+    const { held, total } = await this.treasuryHoldings();
+    if ((total[unit] ?? 0n) < terms.amount) throw new Error(`the treasury holds ${total[unit] ?? 0n} of ${unit}, less than the ladder's ${terms.amount}`);
+    total[unit] = total[unit]! - terms.amount;
+    for (const [u, q] of Object.entries(minted)) total[u] = (total[u] ?? 0n) + q;
+    const back = Object.entries(total)
+      .filter(([, q]) => q > 0n)
+      .map(([u, q]) => ({ unit: u, quantity: q.toString() }));
+    const validFrom = slotStart(this.builder, p.tallyEnd + 1_000);
+    return this.builder.build(
+      [
+        endProposalParts({ script: this.scripts.proposal, proposalUtxo: p.utxo, datum: p.datum, validFrom, winnerEffect: { script: effect } }),
+        held.map((u) => spend.plutus({ utxo: u, script: this.scripts.treasury, redeemer: { data: mConStr0([]) }, datum: "none" })),
+        ...parts,
+        output({ address: this.treasuryAddress, value: back }),
+      ],
+      { payer },
+    );
+  }
+
+  /** The winning option of a tallied poll that executes, or null. */
+  private winner(p: ProposalView): number | null {
+    if (p.datum.status.kind !== "Tally") throw new Error("not tallied");
+    const votes = p.datum.status.votes;
+    const best = votes.reduce((b, v, i) => (v > votes[b]! ? i : b), 0);
+    const strict = votes.filter((v) => v === votes[best]).length === 1;
+    return strict && votes[best]! >= p.datum.thresholds.execute ? best : null;
+  }
+
+  /**
+   * D-43, T-5: update the pool's price observation and, when at least
+   * `minIntervalMs` has passed since its last update, take the feed rebate
+   * from the treasury (the payer's change receives it). Without a vote.
+   */
+  async updateFeed(observation: BinTideObservation, payer: string): Promise<{ built: BuiltTx; rebate: bigint }> {
+    if (observation.script.hash !== this.deployment.feed.observationHash) throw new Error("this DAO's rebate is for another observation");
+    const { parts, datum, previous } = await observation.updateParts();
+    const elapsed = Number(datum.lastUpdate - previous.lastUpdate);
+    const rebate = this.deployment.feed.rebate;
+    const { held } = await this.treasuryHoldings();
+    // One treasury UTxO that can give the rebate and keep its minimum ADA.
+    const source = held.find((u) => amountOf(u, "lovelace") >= rebate + 2_000_000n);
+    if (elapsed < this.deployment.feed.minIntervalMs || !source) {
+      return { built: await this.builder.build(parts, { payer }), rebate: 0n };
+    }
+    const back = valueOf(source);
+    back.lovelace = back.lovelace! - rebate;
+    return {
+      built: await this.builder.build(
+        [
+          ...parts,
+          spend.plutus({ utxo: source, script: this.scripts.treasury, redeemer: { data: mConStr0([]) }, datum: "none" }),
+          output({ address: this.treasuryAddress, value: back }),
+        ],
+        { payer },
+      ),
+      rebate,
+    };
+  }
+
   private draft(stake: bigint, results: string[]): ProposalDatum {
     return {
       thresholds: this.deployment.thresholds,
@@ -469,7 +620,7 @@ export class BinTideDao {
     now: number,
     payer: string,
     payout: PlutusScript,
-    terms: { to: string; lovelace: bigint },
+    terms: { to: string; lovelace: bigint } | LadderTerms,
   ): Promise<{ built: BuiltTx; proposalId: string }> {
     const proposalId = nftNameFromRef(position.utxo.input);
     const validUntil = slotStart(this.builder, now + 120_000);
@@ -595,6 +746,7 @@ export class BinTideDao {
     if (best === 0) return this.builder.build(endProposalParts({ ...base, winnerEffect: { script: this.scripts.keep } }), { payer });
     const payout = payoutScript(this.scripts, terms.to, terms.lovelace);
     if (hashOf(payout) !== p.datum.results[best]) throw new Error("these terms are not the winning option's");
+    if (terms.lovelace <= 0n) throw new Error("no payout terms");
     const held = await this.input.provider.fetchAddressUTxOs(this.treasuryAddress);
     const rest: Record<string, bigint> = {};
     for (const u of held) for (const a of u.output.amount) rest[a.unit] = (rest[a.unit] ?? 0n) + BigInt(a.quantity);

@@ -1272,6 +1272,111 @@
         }
       }
     },
+    "/checkout/quote": {
+      "get": {
+        "summary": "Quote a checkout: what paying a recipient an exact amount of the quote asset costs, with the depth check",
+        "operationId": "getCheckoutQuote",
+        "parameters": [
+          {
+            "name": "pair",
+            "in": "query",
+            "required": true,
+            "description": "The pair as \"<base unit>-<quote unit>\"; ADA is \"lovelace\", a token is its policy id and hex name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "amount",
+            "in": "query",
+            "required": true,
+            "description": "Exactly what the recipient gets, in the quote asset's smallest unit.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "maxIn",
+            "in": "query",
+            "required": false,
+            "description": "Refuse if the payer would pay more than this.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "depthFloor",
+            "in": "query",
+            "required": false,
+            "description": "Refuse if the feed shows less than this near the price (default: twice the amount), or is stale.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The exact-output quote, with `depth` (the feed's depth on the side the payment consumes, its floor and age); fillable is false with a failure reason when the limit, the floor or a stale feed refuses it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/stats/{pair}": {
+      "get": {
+        "summary": "How often swaps built by this API found their bins spent, were rebuilt, or failed",
+        "operationId": "getStatsPair",
+        "parameters": [
+          {
+            "name": "pair",
+            "in": "path",
+            "required": true,
+            "description": "The pair as \"<base unit>-<quote unit>\"; ADA is \"lovelace\", a token is its policy id and hex name.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Counts since this API process started (`since`, POSIX ms): built, stale (a bin it used was spent first), rebuilt against current UTxOs, failed (could no longer be filled within the quote's limits), and staleRate. Counted by this server, not read from the chain.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/build/checkout": {
       "post": {
         "summary": "Build an unsigned checkout: pay a recipient an exact amount, swapping in the same transaction",
@@ -1338,6 +1443,10 @@
                   "maxIn": {
                     "type": "string",
                     "description": "Refuse if the payer would pay more than this."
+                  },
+                  "depthFloor": {
+                    "type": "string",
+                    "description": "Refuse if the price feed shows less than this of the received asset within the near band of the price (default: twice the amount), or if the feed is stale."
                   },
                   "recipient": {
                     "type": "string",

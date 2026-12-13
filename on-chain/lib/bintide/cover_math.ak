@@ -38,10 +38,13 @@ pub type PremiumModel {
   ku: Int,
   kw: Int,
   kd: Int,
+  /// Volatility weight (D-44): bps of rate per 100 bps of measured volatility.
+  kv: Int,
 }
 
 /// `rate = r0 + kt * term_days + ku * utilisation_bps / 100
-///        + kw * 100 / width_bins + kd * 100 / (1 + distance_bins)`;
+///        + kw * 100 / width_bins + kd * 100 / (1 + distance_bins)
+///        + kv * vol_bps / 100`;
 /// `premium = ceil(cap * rate / 10000)`, with `term_days` rounded up
 /// (INVARIANTS C-2).
 pub fn premium(
@@ -51,13 +54,14 @@ pub fn premium(
   term_ms: Int,
   distance_bins: Int,
   utilisation_bps: Int,
+  vol_bps: Int,
 ) -> Int {
-  expect width_bins >= 1 && term_ms > 0 && distance_bins >= 0 && cap > 0
+  expect width_bins >= 1 && term_ms > 0 && distance_bins >= 0 && cap > 0 && vol_bps >= 0
   let term_days = ( term_ms + day_ms - 1 ) / day_ms
   let rate =
     model.r0 + model.kt * term_days + model.ku * utilisation_bps / 100 + model.kw * 100 / width_bins + model.kd * 100 / (
       1 + distance_bins
-    )
+    ) + model.kv * vol_bps / 100
   ( cap * rate + bps - 1 ) / bps
 }
 
@@ -105,38 +109,47 @@ test payout_partial_cover() {
   payout(5_000, 4_000, 100, 5_000, 10_000) == 450
 }
 
+test premium_rises_with_volatility() {
+  // 100 bps of volatility adds kv = 10 bps of rate: 1_000 lovelace on 1 ADA.
+  and {
+    premium(demo(), 1_000_000, 10, 7 * day_ms, 0, 5_000, 100) == premium(demo(), 1_000_000, 10, 7 * day_ms, 0, 5_000, 0) + 1_000,
+    premium(demo(), 1_000_000, 10, 7 * day_ms, 0, 5_000, 300) > premium(demo(), 1_000_000, 10, 7 * day_ms, 0, 5_000, 100),
+  }
+}
+
 fn demo() -> PremiumModel {
-  PremiumModel { r0: 100, kt: 5, ku: 1, kw: 2, kd: 1 }
+  PremiumModel { r0: 100, kt: 5, ku: 1, kw: 2, kd: 1, kv: 10 }
 }
 
 test premium_worked_example() {
   // D-31: 10 bins at the price, 7 days, 50% utilisation: 305 bps of the cap.
-  premium(demo(), 1_000_000, 10, 7 * day_ms, 0, 5_000) == 30_500
+  premium(demo(), 1_000_000, 10, 7 * day_ms, 0, 5_000, 0) == 30_500
 }
 
 test premium_monotonic_term() {
-  premium(demo(), 1_000_000, 10, 8 * day_ms, 0, 5_000) > premium(demo(), 1_000_000, 10, 7 * day_ms, 0, 5_000)
+  premium(demo(), 1_000_000, 10, 8 * day_ms, 0, 5_000, 0) > premium(demo(), 1_000_000, 10, 7 * day_ms, 0, 5_000, 0)
 }
 
 test premium_monotonic_utilisation() {
-  premium(demo(), 1_000_000, 10, 7 * day_ms, 0, 6_000) > premium(demo(), 1_000_000, 10, 7 * day_ms, 0, 5_000)
+  premium(demo(), 1_000_000, 10, 7 * day_ms, 0, 6_000, 0) > premium(demo(), 1_000_000, 10, 7 * day_ms, 0, 5_000, 0)
 }
 
 test premium_monotonic_width() {
-  premium(demo(), 1_000_000, 5, 7 * day_ms, 0, 5_000) > premium(demo(), 1_000_000, 10, 7 * day_ms, 0, 5_000)
+  premium(demo(), 1_000_000, 5, 7 * day_ms, 0, 5_000, 0) > premium(demo(), 1_000_000, 10, 7 * day_ms, 0, 5_000, 0)
 }
 
 test premium_monotonic_distance() {
-  premium(demo(), 1_000_000, 10, 7 * day_ms, 0, 5_000) > premium(demo(), 1_000_000, 10, 7 * day_ms, 3, 5_000)
+  premium(demo(), 1_000_000, 10, 7 * day_ms, 0, 5_000, 0) > premium(demo(), 1_000_000, 10, 7 * day_ms, 3, 5_000, 0)
 }
 
 test premium_rounding_up() {
   // A part day counts as a day; a fraction of a lovelace rounds up.
-  premium(demo(), 1_000_000, 10, 1, 0, 5_000) == premium(demo(), 1_000_000, 10, day_ms, 0, 5_000) && premium(
+  premium(demo(), 1_000_000, 10, 1, 0, 5_000, 0) == premium(demo(), 1_000_000, 10, day_ms, 0, 5_000, 0) && premium(
     demo(),
     1,
     10,
     day_ms,
+    0,
     0,
     0,
   ) == 1

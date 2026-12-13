@@ -25,7 +25,7 @@ import { hasBundledBlueprint } from "../contract.js";
 import { resolveNetwork, waitForTx, waitUntil } from "../node.js";
 import { launchSettings, ProtocolSettings } from "../settings.js";
 import { ladderPrice, maxOutFor, minInFor, shareName } from "./math.js";
-import { ADA, amountOf, BinTidePool, feeAddress, quoteSwap, type PoolConfig } from "./pool.js";
+import { ADA, amountOf, BinTidePool, feeAddress, quoteSwap, readEpochClock, type PoolConfig } from "./pool.js";
 import { BinTideObservation, DEMO_OBSERVATION, twap } from "./observation.js";
 import { BinTide, pairKey, StaleQuoteError, type PoolRecord } from "./sdk.js";
 import { createApiServer } from "../api/server.js";
@@ -39,7 +39,7 @@ import { EventHub } from "../api/events.js";
 import { chainTime } from "../settings.js";
 import { BinTideCover, DEMO_COVER } from "./cover.js";
 import { generateFeedKey, signFeed } from "../fixture-feed.js";
-import { deployDemo } from "../deploy-demo.js";
+import { deployDemo, depositSwept } from "../deploy-demo.js";
 import { core, deserializeDatum } from "@meshsdk/core";
 
 // Devnet end-to-end test (INVARIANTS E-1): create a pool, add bins, deposit
@@ -172,7 +172,9 @@ async function setup(opts: { protocolFeeBps?: bigint; treasuryKey?: string; stak
   const seedUtxo = (await provider.fetchAddressUTxOs(address)).find((u) => amountOf(u, "lovelace") > 1_000_000_000n)!;
   const seed = { txHash: seedUtxo.input.txHash, outputIndex: seedUtxo.input.outputIndex };
   const stake = opts.stake ? { operator: resolvePaymentKeyHash(address) } : undefined;
-  const draft = new BinTidePool({ provider, network, wallet }, { seed, settings: settings.ref, stake });
+  // D-46: a staked pool's bins know the chain's epochs.
+  const epoch = stake ? await readEpochClock(provider) : undefined;
+  const draft = new BinTidePool({ provider, network, wallet }, { seed, settings: settings.ref, stake, epoch });
   const deployHash = await submit(await draft.deployScripts());
   const stakeHashTx = stake ? await submit(await draft.deployStakeScript()) : undefined;
   const deployed = [...(await provider.fetchUTxOs(deployHash)), ...(stakeHashTx ? await provider.fetchUTxOs(stakeHashTx) : [])];
@@ -194,6 +196,7 @@ async function setup(opts: { protocolFeeBps?: bigint; treasuryKey?: string; stak
         ...(s.stakeHash ? { stake: byHash(s.stakeHash) } : {}),
       },
       stake,
+      epoch,
     },
   );
   return { provider, network, wallet, address, submit, pool, settings, tusd, tusdPolicy, tusdName };
@@ -1170,8 +1173,8 @@ const DEMO_MAX_BINS = 20;
       console.log("[staking] devnet genesis not readable here: delegation not exercised");
     }
 
-    for (const i of [0, 1, 2]) await submit(await pool.deposit(i, 10_000_000n, 0n));
-    await submit(await pool.deposit(-1, 0n, 4_000_000n));
+    for (const i of [0, 1, 2]) await depositSwept({ submit }, pool, i, 10_000_000n, 0n);
+    await depositSwept({ submit }, pool, -1, 0n, 4_000_000n);
 
     // BuyBase, 10 tUSD into the bins: the treasury is owed ceil(10_000_000 * 30 / 10_000) = 30_000 tUSD.
     const buy = await pool.quote(true, 10_000_000n);
@@ -1224,9 +1227,9 @@ const DEMO_MAX_BINS = 20;
       await submit(await pool.createPool(config, 0));
       for (const i of [-1, 0, 1, 2]) await submit(await pool.addBin(i));
       for (const [i, ada] of [[0, 1_000_000_000n], [1, 3_000_000_000n], [2, 2_000_000_000n]] as const) {
-        await submit(await pool.deposit(i, ada, 0n));
+        await depositSwept({ submit }, pool, i, ada, 0n);
       }
-      await submit(await pool.deposit(-1, 0n, 4_000_000n));
+      await depositSwept({ submit }, pool, -1, 0n, 4_000_000n);
       const genesis = `${process.env.HOME}/.yaci-cli/local-clusters/default/node/genesis/shelley-genesis.json`;
       const devPool = Object.keys(JSON.parse(readFileSync(genesis, "utf8")).staking.pools)[0]!;
       await submit(await pool.delegate(devPool));

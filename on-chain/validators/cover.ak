@@ -8,11 +8,12 @@
 //// minted. Invariant IDs refer to docs/INVARIANTS.md (V-1 to V-11).
 
 use aiken/collection/dict
+use aiken/collection/pairs
 use aiken/interval
 use aiken/collection/list
 use aiken/crypto
 use aiken/primitive/bytearray
-use cardano/address.{Address, Script, VerificationKey}
+use cardano/address.{Address, Inline, Script, VerificationKey}
 use cardano/assets.{Assets, PolicyId}
 use cardano/transaction.{
   InlineDatum, Input, Output, OutputReference, Transaction, Transaction as Tx,
@@ -29,7 +30,8 @@ use helpers.{mock_settings_input}
 use bintide/types.{
   Active, Bin, CoverDatum, CoverDelegated, CoverMint, CoverParams, CoverPool,
   CoveredBin, CreateCoverPool, Held, HoldPolicy, Observation, Policy, PoolConfig,
-  PoolDatum, SettlePolicy, Underwrite, UnderwriterDeposit, UnderwriterWithdraw,
+  PoolDatum, SettlePolicy, SweepRewards, Underwrite, UnderwriterDeposit,
+  UnderwriterWithdraw,
 }
 
 /// The cover pool's NFT, "C".
@@ -119,6 +121,16 @@ fn locked_value(pool_id: PolicyId, positions: List<CoveredBin>, extra: Assets) -
 /// The divergence rule (V-5): the external price against the pool's
 /// observation, and the observed depth against the floor.
 fn blocked(p: CoverParams, refs: List<Input>, base_price: Int, quote_price: Int) -> Bool {
+  let obs = observation_of(p, refs)
+  let external = base_price * scale / quote_price
+  or {
+    cover_math.diverged(external, obs.last_price, p.divergence_bps),
+    cover_math.value(obs.ask_far, obs.bid_far, base_price, quote_price, scale) < p.depth_floor,
+  }
+}
+
+/// This pool's observation among the reference inputs, found by its NFT.
+fn observation_of(p: CoverParams, refs: List<Input>) -> Observation {
   expect Some(obs_in) =
     list.find(
       refs,
@@ -127,11 +139,7 @@ fn blocked(p: CoverParams, refs: List<Input>, base_price: Int, quote_price: Int)
   expect InlineDatum(raw) = obs_in.output.datum
   expect obs: Observation = raw
   expect obs.pool_id == p.pool_id
-  let external = base_price * scale / quote_price
-  or {
-    cover_math.diverged(external, obs.last_price, p.divergence_bps),
-    cover_math.value(obs.ask_far, obs.bid_far, base_price, quote_price, scale) < p.depth_floor,
-  }
+  obs
 }
 
 /// The cover pool's continuing output: same address, only its lovelace
@@ -180,7 +188,13 @@ validator cover(seed: OutputReference, p: CoverParams) {
         and {
           own_mint(tx, own_policy) == [Pair(pool_nft, 1)],
           out.address.payment_credential == Script(own_policy),
-          out.address.stake_credential == None,
+          // D-45: no stake credential, or a script one (the deployment's
+          // `cover_stake`, which the SDK checks); never a key's.
+          when out.address.stake_credential is {
+            None -> True
+            Some(Inline(Script(_))) -> True
+            _ -> False
+          },
           out.value == ( assets.from_lovelace(pool_rent) |> assets.add(own_policy, pool_nft, 1) ),
           cover_datum(out) == CoverPool { total_shares: 0, reserved: 0, period: 0, sold: 0 },
         }
@@ -220,6 +234,20 @@ validator cover(seed: OutputReference, p: CoverParams) {
               minted > 0,
               own_mint(tx, own_hash) == [Pair(underwriter_name, minted)],
               pool_continues(own, out, delta, CoverPool { total_shares: new_total, reserved, period, sold }),
+            }
+          }
+          // D-45, V-12: only lovelace comes in, while the withdrawal of the
+          // cover pool's own stake credential runs (`cover_stake` checks it
+          // is the whole reward). Nothing is minted.
+          SweepRewards { pool_out } -> {
+            expect Some(Inline(Script(h))) = own.output.address.stake_credential
+            expect Some(out) = list.at(tx.outputs, pool_out)
+            let delta = assets.lovelace_of(out.value) - assets.lovelace_of(own.output.value)
+            and {
+              pairs.has_key(tx.withdrawals, Script(h)),
+              delta > 0,
+              own_mint(tx, own_hash) == [],
+              pool_continues(own, out, delta, d),
             }
           }
           UnderwriterWithdraw { pool_out } -> {
@@ -286,12 +314,14 @@ validator cover(seed: OutputReference, p: CoverParams) {
             // V-8: at least the premium formula's result.
             let min_premium =
               cover_math.premium(
-                PremiumModel { r0: p.r0, kt: p.kt, ku: p.ku, kw: p.kw, kd: p.kd },
+                PremiumModel { r0: p.r0, kt: p.kt, ku: p.ku, kw: p.kw, kd: p.kd, kv: p.kv },
                 cap,
                 last.index - first.index + 1,
                 term_end - now,
                 distance,
                 new_reserved * cover_math.bps / capital,
+                // D-44: the pool's measured volatility.
+                observation_of(p, tx.reference_inputs).vol_bps,
               )
             and {
               // V-3: exactly one new policy NFT, locked with the shares (V-2).
@@ -474,6 +504,7 @@ fn params() -> CoverParams {
     ku: 1,
     kw: 2,
     kd: 1,
+    kv: 10,
     divergence_bps: 500,
     depth_floor: 10_000_000,
     grace_ms: 3_600_000,
@@ -560,7 +591,7 @@ fn window(lo: Int) -> interval.Interval {
 // ------------------------------------------------------------------- buy
 
 fn buy_refs() -> List<Input> {
-  [pool_input(1, 0, bins_with([0])), bin_input(11, 0, 4_000_000, 10_000_000, 0)]
+  [pool_input(1, 0, bins_with([0])), bin_input(11, 0, 4_000_000, 10_000_000, 0), observation(1_000_000_000)]
 }
 
 fn buy_tx(pol: CoverDatum, pol_value: Assets, premium: Int, minted: Assets) -> Tx {
@@ -599,7 +630,7 @@ fn run_buy(p: CoverParams, t: Tx) -> Bool {
 test buy_accepted() {
   // 440 bps: 100 + 5 * 7 days + 500 / 100 + 200 / 1 bin + 100 / (1 + 0).
   and {
-    cover_math.premium(PremiumModel { r0: 100, kt: 5, ku: 1, kw: 2, kd: 1 }, 5_000_000, 1, term_end - t_buy, 0, 500) == 220_000,
+    cover_math.premium(PremiumModel { r0: 100, kt: 5, ku: 1, kw: 2, kd: 1, kv: 10 }, 5_000_000, 1, term_end - t_buy, 0, 500, 0) == 220_000,
     run_buy(params(), good_buy()),
     cover.mint(fixtures.seed, params(), CoverDelegated, cover_hash, good_buy()),
   }
@@ -678,6 +709,7 @@ fn observation(ask_far: Int) -> Input {
           ask_far,
           bid_near: 0,
           bid_far: 0,
+          vol_bps: 0,
         },
       ),
       reference_script: None,
@@ -1098,3 +1130,114 @@ test payout_below_vest_min_paid_directly() {
   )
 }
 
+
+// -------------------------------------------- measured volatility (D-44)
+
+fn with_vol(i: Input, vol: Int) -> Input {
+  expect InlineDatum(raw) = i.output.datum
+  expect o: Observation = raw
+  Input { ..i, output: Output { ..i.output, datum: InlineDatum(Observation { ..o, vol_bps: vol }) } }
+}
+
+fn vol_buy(vol: Int, premium: Int) -> Tx {
+  let pol = policy_with(5_000_000, Active, 9_997_500, premium)
+  let t = buy_tx(pol, policy_output(pol).value, premium, nft(pname(), 1))
+  Tx {
+    ..t,
+    reference_inputs: list.map(t.reference_inputs, fn(i) { if i.output_reference == ref(81) { with_vol(i, vol) } else { i } }),
+  }
+}
+
+test premium_includes_volatility() {
+  // V-8, D-44: 100 bps of measured volatility adds kv = 10 bps: 5_000 more.
+  and {
+    run_buy(params(), vol_buy(100, 225_000)),
+    !run_buy(params(), vol_buy(100, 224_999)),
+  }
+}
+
+test buy_without_observation_rejected() fail {
+  // D-44: the premium needs the pool's observation.
+  let t = good_buy()
+  run_buy(params(), Tx { ..t, reference_inputs: list.filter(t.reference_inputs, fn(i) { i.output_reference != ref(81) }) })
+}
+
+// ------------------------------------------- staked cover capital (D-45)
+
+const cstake_hash: ByteArray =
+  #"5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c"
+
+fn staked_cover_address() -> Address {
+  Address { payment_credential: Script(cover_hash), stake_credential: Some(Inline(Script(cstake_hash))) }
+}
+
+fn sweep_cover_tx(gain: Int, withdrawn: Bool, minted: Assets, d_out: CoverDatum) -> Tx {
+  let input = Input { output_reference: ref(60), output: Output { ..cover_pool_output(100_000_000, 100_000_000, 5_000_000), address: staked_cover_address() } }
+  let out = Output { ..cover_pool_output(100_000_000 + gain, 100_000_000, 5_000_000), address: staked_cover_address(), datum: InlineDatum(d_out) }
+  Tx {
+    ..placeholder,
+    inputs: [input],
+    outputs: [out],
+    mint: minted,
+    withdrawals: if withdrawn {
+      [Pair(Script(cstake_hash), gain)]
+    } else {
+      []
+    },
+  }
+}
+
+fn run_sweep_cover(t: Tx) -> Bool {
+  cover.spend(fixtures.seed, params(), Some(CoverPool { total_shares: 100_000_000, reserved: 5_000_000, period: 0, sold: 0 }), SweepRewards { pool_out: 0 }, ref(60), t)
+}
+
+fn same_pool() -> CoverDatum {
+  CoverPool { total_shares: 100_000_000, reserved: 5_000_000, period: 0, sold: 0 }
+}
+
+test cover_sweep_accepted() {
+  run_sweep_cover(sweep_cover_tx(3_000_000, True, assets.zero, same_pool()))
+}
+
+test cover_sweep_without_withdrawal_rejected() {
+  // D-45: the stake script must run.
+  !run_sweep_cover(sweep_cover_tx(3_000_000, False, assets.zero, same_pool()))
+}
+
+test cover_sweep_changing_shares_rejected() {
+  !run_sweep_cover(sweep_cover_tx(3_000_000, True, assets.zero, CoverPool { total_shares: 90_000_000, reserved: 5_000_000, period: 0, sold: 0 }))
+}
+
+test cover_sweep_releasing_reserve_rejected() {
+  !run_sweep_cover(sweep_cover_tx(3_000_000, True, assets.zero, CoverPool { total_shares: 100_000_000, reserved: 0, period: 0, sold: 0 }))
+}
+
+test cover_sweep_minting_rejected() {
+  !run_sweep_cover(sweep_cover_tx(3_000_000, True, assets.from_asset(cover_hash, underwriter_name, 1), same_pool()))
+}
+
+test cover_sweep_taking_capital_rejected() {
+  !run_sweep_cover(sweep_cover_tx(-1, True, assets.zero, same_pool()))
+}
+
+test cover_sweep_unstaked_pool_rejected() fail {
+  let t = sweep_cover_tx(3_000_000, True, assets.zero, same_pool())
+  expect [i] = t.inputs
+  run_sweep_cover(Tx { ..t, inputs: [Input { ..i, output: Output { ..i.output, address: cover_address() } }] })
+}
+
+test create_staked_cover_pool_accepted() {
+  let seed_in = Input { output_reference: fixtures.seed, output: fixtures.user_output(assets.from_lovelace(10_000_000)) }
+  let t = create_tx([seed_in])
+  expect [o] = t.outputs
+  cover.mint(fixtures.seed, params(), CreateCoverPool { out_ix: 0 }, cover_hash, Tx { ..t, outputs: [Output { ..o, address: staked_cover_address() }] })
+}
+
+test create_cover_pool_staked_to_a_key_rejected() {
+  // D-45: a key's stake credential would take the rewards of the capital.
+  let seed_in = Input { output_reference: fixtures.seed, output: fixtures.user_output(assets.from_lovelace(10_000_000)) }
+  let t = create_tx([seed_in])
+  expect [o] = t.outputs
+  let keyed = Address { payment_credential: Script(cover_hash), stake_credential: Some(Inline(VerificationKey(user_key))) }
+  !cover.mint(fixtures.seed, params(), CreateCoverPool { out_ix: 0 }, cover_hash, Tx { ..t, outputs: [Output { ..o, address: keyed }] })
+}

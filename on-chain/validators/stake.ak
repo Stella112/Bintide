@@ -84,15 +84,17 @@ fn sweep_ok(tx: Transaction, pool_id: PolicyId, reward: Int) -> Bool {
         let out = continuing(tx.outputs, pool_id, index)
         let g = assets.lovelace_of(out.value) - assets.lovelace_of(input.output.value)
         let x = reserves.of(input.output.value, config).1st
-        (acc.1st + g, acc.2nd && g >= reward * x / ada)
+        (acc.1st + g, acc.2nd && ( ada == 0 || g >= reward * x / ada ))
       },
     )
   and {
     // K-1: only a pool whose base asset is ADA stakes its reserves.
     config.base.policy == "",
-    // K-2: something to sweep, into bins that hold ADA.
-    reward > 0,
-    ada > 0,
+    // K-2: a reward goes into bins that hold ADA. A sweep of nothing (D-46)
+    // only stamps the bins' epoch; each bin's own spend allows that once an
+    // epoch (K-8).
+    reward >= 0,
+    reward == 0 || ada > 0,
     // K-3: every bin at or above the active bin, and only those: the bins
     // that can hold ADA. Bins below it hold only the quote asset.
     list.all(spent, fn(b) { b.1st >= active }),
@@ -183,9 +185,15 @@ test sweep_into_a_bin_below_active_rejected() {
   !run(sweep_tx([1_000_001, 3_000_000, 0], [0, 1, 2], 1))
 }
 
-test sweep_of_nothing_rejected() {
-  // K-2: a zero reward would only let anyone spend the bins for nothing.
+test sweep_of_nothing_accepted_here() {
+  // K-2, D-46: a zero reward is fine for this script; each bin's spend
+  // allows it once per epoch (K-8, pool.ak).
   let t = sweep_tx([0, 0, 0], [0, 1, 2], 0)
+  run(transaction.Transaction { ..t, withdrawals: [Pair(Script(stake_hash), 0)] })
+}
+
+test sweep_of_nothing_taking_lovelace_rejected() {
+  let t = sweep_tx([1, 0, -1], [0, 1, 2], 0)
   !run(transaction.Transaction { ..t, withdrawals: [Pair(Script(stake_hash), 0)] })
 }
 

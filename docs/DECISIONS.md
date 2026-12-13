@@ -240,3 +240,29 @@ Each design decision or ambiguity, with the options, the recommendation, and its
 - **Options put to the user:** a library smart wallet held by the team (recommended, no token); the full DAO with a TESTNET FIXTURE governance token; the deploying key as now.
 - **Decision (the user's: "Full DAO"):** tGOV, a TESTNET FIXTURE minted by the deploy, staked in the library DAO; `fee_to` is this repo's `treasury` script; payouts through `treasury_payout` and `treasury_keep` effects. Design in DESIGN §17, invariants T-1 to T-4.
 - **Changed:** new `on-chain/validators/treasury.ak` (20 tests), `off-chain/src/bintide/dao.ts`, `demo-client/treasury.ts`, demo deploy (mints tGOV, launches the DAO, sends the fee to the treasury).
+
+## D-43 Feed rebate from the treasury (13 Dec 2026)
+
+- **Decision (the user's: "build 3–9", item 3):** whoever updates the pool's price observation may take a capped rebate from the protocol treasury, at most once per interval, with no vote. Demo: 0.5 ADA, at most every 10 minutes. Invariant T-5. The treasury script gains the parameters `observation_hash`, `rebate`, `min_interval_ms`.
+- **Ordering it forced:** the treasury needs the observation's hash, the observation needs the pool, the pool reads Settings. The demo deploy launches Settings with no fee, then the pool, observation and cover, then the DAO, then sets `fee_to` = treasury through a Settings propose/apply.
+
+## D-44 Volatility in the cover premium (13 Dec 2026)
+
+- **Decision (item 6):** the observation keeps `vol_bps`, an exponentially weighted mean of each update's absolute price move in bps (`(7*old + move)/8`); the premium model adds `kv * vol_bps / 100`. Buying cover now references the observation. It is a model, not an actuarial rate.
+
+## D-45 Cover-pool ADA staked (13 Dec 2026)
+
+- **Decision (item 5):** new `cover_stake` validator; a cover pool may carry it as stake credential, and `SweepRewards` puts all rewards into the cover pool (K-6). Delegation needs the operator's signature.
+
+## D-46 Deposits count from the next epoch (13 Dec 2026)
+
+- **Decision (item 4):** bins carry `swept_epoch`; in a staked ADA pool, an ADA deposit must land in an epoch already swept (K-7), and a zero-reward sweep may stamp a bin (K-8). This changes K-2 (a zero sweep is now accepted, moving nothing). The SDK raises `SweepNeeded` and the deploy and tests sweep first.
+
+## D-47 Treasury ladder (13 Dec 2026)
+
+- **Decision (item 7):** a new DAO effect `treasury_ladder` lets a winning vote place up to `amount` of a treasury asset into named bins of a pool, as one-sided deposits, with the shares back to the treasury (T-6). It is a sell ladder the DAO decides; nobody can run it without a vote.
+
+## D-48 Checkout cost and swap statistics (13 Dec 2026)
+
+- **Item 8:** the checkout quote refuses when the observation's depth on the side consumed is below a floor (default twice the amount) or the observation is stale, and shows the full on-chain cost. The card-gateway comparison uses terms the user enters: the gateway's published price list could not be fetched (paystack.com returned HTTP 403 to automated and in-app browser fetches on 13 Dec 2026), so no gateway figure ships (VERIFIED.md, UNVERIFIED).
+- **Item 9:** the API counts swaps it built, found stale, rebuilt and failed (`GET /stats/{pair}`, dashboard card). Counted by the server since it started, not read from the chain.

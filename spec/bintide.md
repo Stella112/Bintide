@@ -78,3 +78,11 @@ Range Cover's assets are minted by `cover(seed, params)`: `#"43"` the cover-pool
 ## Invariants
 
 See [`docs/INVARIANTS.md`](../docs/INVARIANTS.md) (pool P-1 to P-10, swaps S-1 to S-9, shares H-1 to H-8, staking K-1 to K-5, treasury T-1 to T-4, observation O-1 to O-6, cover V-1 to V-11 and C-1, C-2) and the test status in [`docs/SECURITY.md`](../docs/SECURITY.md).
+
+## Changes of 13 Dec 2026 (D-43 to D-47)
+
+- `Bin` datum gains `swept_epoch` (last field); `pool_spend` gains `epoch_origin_ms` and `epoch_ms`. In a staked ADA pool an ADA deposit's validity must end in an epoch already swept (K-7); a sweep stamps the epoch (K-8) and may carry a zero reward (K-2 changed).
+- `Observation` datum gains `vol_bps`; `CoverParams` gains `kv`; buying cover references the observation and pays `kv * vol_bps / 100` more premium (D-44).
+- New validator `cover_stake`; `CoverAction` gains `SweepRewards { pool_out }` (K-6, D-45).
+- `treasury` gains parameters `observation_hash`, `rebate`, `min_interval_ms` and a no-vote feed-rebate spend (T-5, D-43); new DAO effect `treasury_ladder` (T-6, D-47).
+- Transactions: `UpdateFeed` (observation update plus rebate), `ProposeLadder`/`ExecuteLadder`, `SweepCoverRewards`; the demo deploy sets the fee to the treasury by a Settings proposal after the DAO exists.

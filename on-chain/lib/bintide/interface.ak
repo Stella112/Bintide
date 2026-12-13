@@ -222,6 +222,7 @@ fn obs_input(policy: ByteArray) -> Input {
           ask_far: 2,
           bid_near: 3,
           bid_far: 4,
+          vol_bps: 0,
         },
       ),
       reference_script: None,

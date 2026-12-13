@@ -29,6 +29,7 @@ fn expected(
   pool_id: PolicyId,
   r: Reading,
   cumulative: Int,
+  vol_bps: Int,
 ) -> Observation {
   Observation {
     pool_id,
@@ -39,6 +40,7 @@ fn expected(
     ask_far: r.ask_far,
     bid_near: r.bid_near,
     bid_far: r.bid_far,
+    vol_bps,
   }
 }
 
@@ -65,7 +67,7 @@ validator observation(
       dict.to_pairs(assets.tokens(out.value, own_policy)) == [
         Pair(observe.nft_name, 1),
       ],
-      observation_datum(out) == expected(pool_id, r, 0),
+      observation_datum(out) == expected(pool_id, r, 0, 0),
     }
   }
 
@@ -95,6 +97,8 @@ validator observation(
         pool_id,
         r,
         old.cumulative + old.last_price * ( r.now - old.last_update ),
+        // D-44: the measured volatility.
+        observe.vol_next(old.vol_bps, old.last_price, r.price),
       ),
     }
   }
@@ -167,6 +171,7 @@ fn old() -> Observation {
     ask_far: 0,
     bid_near: 0,
     bid_far: 0,
+    vol_bps: 40,
   }
 }
 
@@ -182,6 +187,7 @@ fn new() -> Observation {
     ask_far: 155_000_000,
     bid_near: 6_000_000,
     bid_far: 10_000_000,
+    vol_bps: observe.vol_next(40, fixtures.price(-1), 400_000_000_000),
   }
 }
 
@@ -280,6 +286,16 @@ test update_ignores_bins_beyond_k_far() {
   run_update(old(), Tx { ..good_tx(), reference_inputs: [the_pool(), ..refs] })
 }
 
+test update_wrong_volatility_rejected() {
+  let t = Tx { ..good_tx(), outputs: [obs_output(Observation { ..new(), vol_bps: new().vol_bps + 1 })] }
+  !run_update(old(), t)
+}
+
+test update_volatility_value() {
+  // Bin -1 to bin 0 is one 50 bps step: (40 * 7 + 50) / 8 = 41.
+  new().vol_bps == 41
+}
+
 test update_wrong_depth_rejected() {
   let t = Tx { ..good_tx(), outputs: [obs_output(Observation { ..new(), ask_far: new().ask_far - 1 })] }
   !run_update(old(), t)
@@ -309,7 +325,7 @@ test update_fake_observation_rejected() fail {
 // ------------------------------------------------------------------ create
 
 fn created() -> Observation {
-  Observation { ..new(), cumulative: 0 }
+  Observation { ..new(), cumulative: 0, vol_bps: 0 }
 }
 
 fn create_tx(inputs: List<Input>, out: Output, minted: Assets) -> Tx {

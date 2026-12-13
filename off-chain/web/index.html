@@ -57,6 +57,11 @@
           <div class="big" id="p-ext">&ndash;</div>
           <div class="muted" id="p-ext-sub"></div>
         </div>
+        <div class="card">
+          <h3>Swaps hit by stale bins</h3>
+          <div class="big" id="p-stats">&ndash;</div>
+          <div class="muted" id="p-stats-sub"></div>
+        </div>
       </div>
       <p class="note">These are separate signals. The pool's own price is evidence about this pool only, not a universal oracle; the external price is a signed TESTNET FIXTURE feed.</p>
       <h2>Liquidity by bin</h2>
@@ -153,6 +158,12 @@
       <form id="checkout-form" class="form">
         <label>Invoice (tUSD) <input name="amount" required inputmode="decimal" placeholder="4200"></label>
         <label>Pay at most (ADA) <input name="maxIn" inputmode="decimal" placeholder="optional"></label>
+        <label>Depth floor (tUSD near the price) <input name="depthFloor" inputmode="decimal" placeholder="default: 2 × invoice"></label>
+        <fieldset class="gateway"><legend>Compare with your card gateway (enter its published terms)</legend>
+          <label>Percentage <input name="gwPct" inputmode="decimal" placeholder="e.g. 1.5"></label>
+          <label>Flat fee (tUSD) <input name="gwFlat" inputmode="decimal" placeholder="optional"></label>
+          <label>Cap (tUSD) <input name="gwCap" inputmode="decimal" placeholder="optional"></label>
+        </fieldset>
         <label>Supplier address <input name="recipient" required placeholder="addr_test1…" size="40"></label>
         <button type="submit">Quote</button>
       </form>

@@ -56,6 +56,10 @@ pub type PoolDatum {
     /// Outstanding share tokens plus the locked first-deposit shares.
     total_shares: Int,
     prev_input: Option<OutputReference>,
+    /// D-46: the epoch of the bin's last reward sweep (0 for a new bin). In
+    /// a staking pool, ADA may be deposited only into a bin swept in the
+    /// current epoch, so a deposit first shares in the next epoch's sweep.
+    swept_epoch: Int,
   }
 }
 
@@ -111,6 +115,9 @@ pub type Observation {
   ask_far: Int,
   bid_near: Int,
   bid_far: Int,
+  /// Measured volatility (D-44): a moving average of the price's move per
+  /// update, in bps (`observe.vol_next`). The premium model reads it.
+  vol_bps: Int,
 }
 
 /// Mint redeemer: create the observation into output `out_ix`.
@@ -170,6 +177,9 @@ pub type CoverAction {
   Underwrite { pool_out: Int, policy_out: Int }
   SettlePolicy { pool_out: Int, owner_out: Int, feed_ix: Int }
   HoldPolicy { policy_out: Int, feed_ix: Int }
+  /// D-45: staking rewards of the cover pool's ADA swept into its capital;
+  /// the `cover_stake` script, which must run, checks the amount.
+  SweepRewards { pool_out: Int }
 }
 
 /// The cover contract's fixed parameters (decisions D-28 to D-33).
@@ -185,6 +195,8 @@ pub type CoverParams {
   ku: Int,
   kw: Int,
   kd: Int,
+  /// Premium weight of the observation's measured volatility (D-44).
+  kv: Int,
   divergence_bps: Int,
   depth_floor: Int,
   grace_ms: Int,

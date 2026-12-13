@@ -7,7 +7,7 @@ import { vestingScriptAddress } from "@contracts-library/meshjs";
 import { coverPoolData, coverValue, DAY_MS, decodeCoverDatum, diverged, feedMessage, payout, premium, redeemOf, VESTING_HASH } from "./cover.js";
 import { generateFeedKey, signFeed } from "../fixture-feed.js";
 
-const demo = { r0: 100n, kt: 5n, ku: 1n, kw: 2n, kd: 1n };
+const demo = { r0: 100n, kt: 5n, ku: 1n, kw: 2n, kd: 1n, kv: 10n };
 
 describe("cover math (mirrors cover_math.ak)", () => {
   it("payout: the five named cases", () => {
@@ -24,6 +24,11 @@ describe("cover math (mirrors cover_math.ak)", () => {
     expect(premium(demo, 1_000_000n, 10n, 7n * DAY_MS, 0n, 5_000n)).toBe(30_500n);
     expect(premium(demo, 5_000_000n, 1n, 604_800_000n, 0n, 500n)).toBe(220_000n);
     expect(premium(demo, 1_000_000n, 10n, 1n, 0n, 5_000n)).toBe(premium(demo, 1_000_000n, 10n, DAY_MS, 0n, 5_000n));
+  });
+
+  it("premium: volatility, as cover_math.ak premium_rises_with_volatility and cover.ak premium_includes_volatility", () => {
+    expect(premium(demo, 1_000_000n, 10n, 7n * DAY_MS, 0n, 5_000n, 100n)).toBe(premium(demo, 1_000_000n, 10n, 7n * DAY_MS, 0n, 5_000n, 0n) + 1_000n);
+    expect(premium(demo, 5_000_000n, 1n, 604_800_000n, 0n, 500n, 100n)).toBe(225_000n);
   });
 
   it("values and divergence", () => {

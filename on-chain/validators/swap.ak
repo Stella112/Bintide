@@ -108,7 +108,7 @@ fn check_bin(
   output: Output,
   pool_id: PolicyId,
 ) -> Bool {
-  expect Bin { index: datum_index, price_num, total_shares, .. } =
+  expect Bin { index: datum_index, price_num, total_shares, swept_epoch, .. } =
     pool_datum(input.output)
   let (x0, y0) = reserves.of(input.output.value, config)
   let (x1, y1) = reserves.of(output.value, config)
@@ -135,6 +135,7 @@ fn check_bin(
       price_num,
       total_shares,
       prev_input: Some(input.output_reference),
+      swept_epoch,
     },
     output.address == input.output.address,
     reserves.holds_only_beacon(output.value, pool_id, index),

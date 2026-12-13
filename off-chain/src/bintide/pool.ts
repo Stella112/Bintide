@@ -30,6 +30,8 @@ import {
   TxBuilder,
   TxWallet,
   validity,
+  integer,
+  type PartEntry,
   type Payer,
   UTxO,
   withdrawal,
@@ -39,7 +41,7 @@ import {
 
 import { bundledBlueprint } from "../blueprint.generated.js";
 import { findSettingsUtxo, findValidator, LANGUAGE_VERSION, type ChainAccess, type SettingsRef } from "../contract.js";
-import { decodeSettings, type FeeCredential } from "../settings.js";
+import { chainTime, decodeSettings, type FeeCredential } from "../settings.js";
 import {
   beaconName,
   bitIsSet,
@@ -91,7 +93,30 @@ export type PoolDeployment = {
    * for an unstaked pool (bins with no stake credential, as before).
    */
   stake?: { operator: string };
+  /**
+   * D-46: the chain's epochs, for a staked pool: the start of one epoch and
+   * the length, in POSIX ms, read from the chain at deployment (Blockfrost
+   * `epochs/latest` and `genesis`). Script parameters.
+   */
+  epoch?: EpochClock;
 };
+
+/** D-46: epoch `n` starts at `originMs + n * lengthMs`. */
+export type EpochClock = { originMs: number; lengthMs: number };
+
+/** Unstaked pools ignore the epoch rule; their parameters are fixed. */
+const NO_EPOCH: EpochClock = { originMs: 0, lengthMs: 1 };
+
+export const epochOf = (clock: EpochClock, ms: number): bigint => BigInt(Math.floor((ms - clock.originMs) / clock.lengthMs));
+
+/** The chain's epoch clock from a Blockfrost-style provider. */
+export async function readEpochClock(fetcher: { get(url: string): Promise<any> }): Promise<EpochClock> { // eslint-disable-line @typescript-eslint/no-explicit-any
+  const [e, g] = await Promise.all([fetcher.get("epochs/latest"), fetcher.get("genesis")]);
+  const lengthMs = Number(g.epoch_length) * Number(g.slot_length) * 1000;
+  const startMs = Number(e.start_time) * 1000;
+  if (!(lengthMs > 0) || !(startMs > 0)) throw new Error("the provider gave no epoch start or length");
+  return { originMs: startMs - Number(e.epoch) * lengthMs, lengthMs };
+}
 
 export type PoolScripts = {
   policyCode: string;
@@ -111,6 +136,8 @@ export type BinState = {
   index: number;
   priceNum: bigint;
   totalShares: bigint;
+  /** D-46: the epoch of the bin's last reward sweep. */
+  sweptEpoch: bigint;
   /** Reserves: base (ADA minus the bin rent) and quote. */
   x: bigint;
   y: bigint;
@@ -126,7 +153,9 @@ function blueprint() {
 }
 
 /** The three parameterised BinTide scripts for a pool seeded by `seed`. Pure. */
-export function poolScripts(seed: OutRef, settings: SettingsRef, stake?: { operator: string }): PoolScripts {
+export function poolScripts(seed: OutRef, settings: SettingsRef, stake?: { operator: string }, epoch?: EpochClock): PoolScripts {
+  if (stake && !epoch) throw new Error("a staked pool needs the chain's epoch clock (D-46)");
+  const clock = stake ? epoch! : NO_EPOCH;
   const bp = blueprint();
   const policyCode = applyParamsToScript(
     findValidator(bp, "pool_policy.mint"),
@@ -152,6 +181,8 @@ export function poolScripts(seed: OutRef, settings: SettingsRef, stake?: { opera
       builtinByteString(settings.policyId),
       builtinByteString(settings.tokenName),
       stakeHash ? conStr0([builtinByteString(stakeHash)]) : conStr1([]),
+      integer(clock.originMs),
+      integer(clock.lengthMs),
     ],
     "JSON",
   );
@@ -185,8 +216,8 @@ export function poolStateData(c: PoolConfig, activeIndex: number, bins: string, 
   return mConStr0([configData(c), BigInt(activeIndex), bins, prev ? someRef(prev) : none()]);
 }
 
-export function binData(index: number, priceNum: bigint, totalShares: bigint, prev: OutRef | null): Data {
-  return mConStr1([BigInt(index), priceNum, totalShares, prev ? someRef(prev) : none()]);
+export function binData(index: number, priceNum: bigint, totalShares: bigint, prev: OutRef | null, sweptEpoch = 0n): Data {
+  return mConStr1([BigInt(index), priceNum, totalShares, prev ? someRef(prev) : none(), sweptEpoch]);
 }
 
 // Decoding: deserializeDatum gives `{ constructor, fields }` with bigint ints.
@@ -385,9 +416,9 @@ export class BinTidePool {
 
   constructor(
     private readonly input: BinTideInput,
-    readonly deployment: Pick<PoolDeployment, "seed" | "settings"> & Partial<Pick<PoolDeployment, "refScripts" | "stake">>,
+    readonly deployment: Pick<PoolDeployment, "seed" | "settings"> & Partial<Pick<PoolDeployment, "refScripts" | "stake" | "epoch">>,
   ) {
-    this.scripts = poolScripts(deployment.seed, deployment.settings, deployment.stake);
+    this.scripts = poolScripts(deployment.seed, deployment.settings, deployment.stake, deployment.epoch);
     this.builder = new TxBuilder({ network: input.network, provider: input.provider });
     // DESIGN §4.6: script payment credential, no stake credential.
     this.address = this.builder.scriptAddress({ code: this.scripts.spendCode, version: LANGUAGE_VERSION });
@@ -438,6 +469,7 @@ export class BinTidePool {
         index,
         priceNum: int(d.fields[1]),
         totalShares: int(d.fields[2]),
+        sweptEpoch: int(d.fields[4]),
         x: amountOf(u, unitOf(c.base)) - rent,
         y: amountOf(u, unitOf(c.quote)) - rentQ,
       });
@@ -621,8 +653,10 @@ export class BinTidePool {
       lockedShares: c.lockedShares,
     });
     if (!q) throw new Error("the deposit would mint no shares (or is below the first-deposit minimum)");
+    const window = await this.depositWindow(c, bin, dx);
     return this.builder.build(
       [
+        ...(window ? [validity(window) as never] : []),
         spend.plutus({
           utxo: bin.utxo,
           script: { reference: refs.spend },
@@ -639,12 +673,49 @@ export class BinTidePool {
         output({
           address: this.binAddress,
           value: this.binValueAfter(bin, c, dx, dy),
-          datum: { type: "inline", data: binData(index, bin.priceNum, q.newTotal, refOf(bin.utxo)) },
+          datum: { type: "inline", data: binData(index, bin.priceNum, q.newTotal, refOf(bin.utxo), bin.sweptEpoch) },
           label: "bin",
         }),
       ],
       { payer: this.payer(payer) },
     );
+  };
+
+  /**
+   * The parts of deposits into several bins, for a transaction that adds
+   * more (a DAO's treasury ladder, D-47): each bin spent with its own
+   * `Deposit`, one mint of all the shares, the bins' continuing outputs. The
+   * minted shares are returned for the caller to pay out. No staked ADA:
+   * deposits of ADA into a staked bin go through `deposit`.
+   */
+  ladderParts = async (deposits: { index: number; dx: bigint; dy: bigint }[]): Promise<{ parts: PartEntry[]; minted: Record<string, bigint> }> => {
+    const [refs, pool, settings] = await Promise.all([this.refs(), this.poolState(), this.settingsUtxo()]);
+    const c = pool.config;
+    const all = await this.bins(c);
+    const minted: Record<string, bigint> = {};
+    const parts: PartEntry[] = [referenceInput({ utxo: pool.utxo, label: "pool" }), referenceInput({ utxo: settings, label: "settings" })];
+    for (const d of deposits) {
+      const bin = all.find((b) => b.index === d.index);
+      if (!bin) throw new Error(`bin ${d.index} does not exist; add it first`);
+      if (this.scripts.stakeHash && c.base.policy === "" && d.dx > 0n) throw new Error("a ladder of ADA into a staked pool is not supported; ladder the quote asset");
+      const q = depositShares({ totalShares: bin.totalShares, x0: bin.x, y0: bin.y, dx: d.dx, dy: d.dy, priceNum: bin.priceNum, minFirstDeposit: c.minFirstDeposit, lockedShares: c.lockedShares });
+      if (!q) throw new Error(`the deposit into bin ${d.index} would mint no shares (or is below the first-deposit minimum)`);
+      const label = `ladder${d.index}`;
+      minted[shareName(d.index)] = q.minted;
+      parts.push(
+        spend.plutus({ utxo: bin.utxo, script: { reference: refs.spend }, redeemer: { data: (tx) => R.deposit(tx.output(label)) }, label: `${label}In` }),
+        output({
+          address: this.binAddress,
+          value: this.binValueAfter(bin, c, d.dx, d.dy),
+          datum: { type: "inline", data: binData(d.index, bin.priceNum, q.newTotal, refOf(bin.utxo), bin.sweptEpoch) },
+          label,
+        }),
+      );
+    }
+    parts.push(mint.plutus({ script: { reference: refs.policy }, redeemer: { data: R.shares() }, assets: minted }));
+    const units: Record<string, bigint> = {};
+    for (const [name, q] of Object.entries(minted)) units[this.poolId + name] = q;
+    return { parts, minted: units };
   };
 
   /** Burn `shares` of a bin and take the proportional reserves, rounded down. Works while paused. */
@@ -671,7 +742,7 @@ export class BinTidePool {
         output({
           address: this.binAddress,
           value: this.binValueAfter(bin, c, -dx, -dy),
-          datum: { type: "inline", data: binData(index, bin.priceNum, bin.totalShares - shares, refOf(bin.utxo)) },
+          datum: { type: "inline", data: binData(index, bin.priceNum, bin.totalShares - shares, refOf(bin.utxo), bin.sweptEpoch) },
           label: "bin",
         }),
       ],
@@ -740,7 +811,7 @@ export class BinTidePool {
           value: quote.buyBase
             ? this.binValueAfter(l.bin, c, -l.dOut, l.dIn)
             : this.binValueAfter(l.bin, c, l.dIn, -l.dOut),
-          datum: { type: "inline", data: binData(l.bin.index, l.bin.priceNum, l.bin.totalShares, refOf(l.bin.utxo)) },
+          datum: { type: "inline", data: binData(l.bin.index, l.bin.priceNum, l.bin.totalShares, refOf(l.bin.utxo), l.bin.sweptEpoch) },
           label: `bin${l.bin.index}`,
         }),
       ),
@@ -765,6 +836,36 @@ export class BinTidePool {
   };
 
   // ------------------------------------------------------------ staking (D-40)
+
+  /**
+   * D-46, K-7: in a staked pool, ADA goes into a bin only after that bin's
+   * sweep for the current epoch, and the transaction expires within the
+   * epoch. Returns the validity window to use, or null when the rule does not
+   * apply; throws `SweepNeeded` when this epoch's sweep has not run.
+   */
+  private async depositWindow(c: PoolConfig, bin: BinState, dx: bigint): Promise<{ from: number; until: number } | null> {
+    const clock = this.deployment.epoch;
+    if (!this.scripts.stakeHash || !clock || c.base.policy !== "" || dx <= 0n) return null;
+    const now = await chainTime(this.input.provider);
+    const epoch = epochOf(clock, now);
+    if (bin.sweptEpoch < epoch) {
+      throw new SweepNeeded(`bin ${bin.index} has not been swept in epoch ${epoch} yet: build this epoch's sweep (pool.sweep) first, then deposit (D-46)`);
+    }
+    const epochEnd = clock.originMs + Number(epoch + 1n) * clock.lengthMs;
+    const until = Math.min(now + 300_000, epochEnd - 2_000);
+    if (until - now < 20_000) throw new Error("the epoch ends in under 20 s; deposit after this epoch's sweep in the next one");
+    return { from: now - 60_000, until };
+  }
+
+  /** True when some bin at or above the price has not been swept this epoch (D-46). */
+  sweepNeeded = async (): Promise<boolean> => {
+    const clock = this.deployment.epoch;
+    if (!this.scripts.stakeHash || !clock) return false;
+    const pool = await this.poolState();
+    if (pool.config.base.policy !== "") return false;
+    const epoch = epochOf(clock, await chainTime(this.input.provider));
+    return (await this.bins(pool.config)).some((b) => b.index >= pool.activeIndex && b.sweptEpoch < epoch);
+  };
 
   /** The stake script's reward balance and delegation, for a staked pool. */
   stakeInfo = async () => {
@@ -803,21 +904,28 @@ export class BinTidePool {
   sweep = async (payer?: Payer): Promise<{ built: BuiltTx; reward: bigint; gains: Record<number, bigint> }> => {
     const info = await this.stakeInfo();
     if (!info) throw new Error("this pool does not stake");
-    if (info.rewards <= 0n) throw new Error("no rewards to sweep yet");
-    const [refs, pool] = await Promise.all([this.refs(), this.poolState()]);
+    const clock = this.deployment.epoch;
+    if (!clock) throw new Error("this pool's epoch clock is not recorded (D-46)");
+    const [refs, pool, now] = await Promise.all([this.refs(), this.poolState(), chainTime(this.input.provider)]);
     const c = pool.config;
     if (c.base.policy !== "") throw new Error("only a pool whose base asset is ADA sweeps rewards");
     const bins = (await this.bins(c)).filter((b) => b.index >= pool.activeIndex);
-    const ada = bins.reduce((a, b) => a + b.x, 0n);
-    if (ada <= 0n) throw new Error("no ADA in the bins to sweep into");
+    if (bins.length === 0) throw new Error("no bins at or above the price to sweep into");
+    // K-8: the stamp is the epoch of the lower bound, which is the chain's time.
+    const epoch = epochOf(clock, now);
     const reward = info.rewards;
+    if (reward <= 0n && !bins.some((b) => b.sweptEpoch < epoch)) throw new Error("nothing to sweep: no rewards, and every bin is already swept this epoch");
+    const ada = bins.reduce((a, b) => a + b.x, 0n);
+    if (reward > 0n && ada <= 0n) throw new Error("no ADA in the bins to sweep into");
     const gains: Record<number, bigint> = {};
-    for (const b of bins) gains[b.index] = (reward * b.x) / ada;
+    for (const b of bins) gains[b.index] = reward > 0n ? (reward * b.x) / ada : 0n;
     const left = reward - Object.values(gains).reduce((a, g) => a + g, 0n);
     const richest = bins.reduce((m, b) => (b.x > m.x ? b : m));
     gains[richest.index]! += left;
+    const epochEnd = clock.originMs + Number(epoch + 1n) * clock.lengthMs;
     const built = await this.builder.build(
       [
+        validity({ from: now, until: Math.min(now + 120_000, epochEnd - 2_000) }) as never,
         ...bins.map((b) =>
           spend.plutus({
             utxo: b.utxo,
@@ -832,7 +940,7 @@ export class BinTidePool {
           output({
             address: this.binAddress,
             value: this.binValueAfter(b, c, gains[b.index]!, 0n),
-            datum: { type: "inline", data: binData(b.index, b.priceNum, b.totalShares, refOf(b.utxo)) },
+            datum: { type: "inline", data: binData(b.index, b.priceNum, b.totalShares, refOf(b.utxo), epoch) },
             label: `bin${b.index}`,
           }),
         ),
@@ -841,6 +949,11 @@ export class BinTidePool {
     );
     return { built, reward, gains };
   };
+}
+
+/** D-46: a deposit of ADA into a staked bin waits for this epoch's sweep. */
+export class SweepNeeded extends Error {
+  readonly code = "SWEEP_NEEDED";
 }
 
 /** Lovelace a protocol-fee output in ADA holds at least (its minimum ADA). */

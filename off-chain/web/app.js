@@ -129,7 +129,7 @@ function selectPool(i) {
 
 async function refresh() {
   try {
-    await Promise.all([loadPrice(), loadDepth(), loadSolvency(), state.address ? loadPosition() : null]);
+    await Promise.all([loadPrice(), loadDepth(), loadSolvency(), loadStats(), state.address ? loadPosition() : null]);
   } catch (e) {
     fail(e);
   }
@@ -159,6 +159,12 @@ async function loadPrice() {
     $("#p-ext").textContent = "none";
     $("#p-ext-sub").textContent = "no fixture price published for this pool";
   }
+}
+
+async function loadStats() {
+  const s = await api(`/stats/${state.pool.pairKey}`);
+  $("#p-stats").textContent = s.staleRate == null ? "no swaps yet" : `${(s.staleRate * 100).toFixed(1)}%`;
+  $("#p-stats-sub").textContent = `built ${s.built} · stale ${s.stale} · rebuilt ${s.rebuilt} · failed ${s.failed} — counted by this API since ${new Date(s.since).toLocaleString()}, not read from the chain`;
 }
 
 async function loadDepth() {
@@ -469,19 +475,35 @@ $("#checkout-form").addEventListener("submit", async (ev) => {
     const f = new FormData(ev.target);
     if (state.pool.pair.base.policy !== "") throw new Error("checkout pays tUSD from ADA: choose the ADA/tUSD pool");
     const amount = toUnits(f.get("amount")).toString();
-    const req = { pair: state.pool.pairKey, side: "sell", exact: "out", amount };
-    const q = await api("/quote?" + new URLSearchParams({ kind: "swap", ...req }));
     const maxIn = f.get("maxIn") ? toUnits(f.get("maxIn")).toString() : undefined;
+    const depthFloor = f.get("depthFloor") ? toUnits(f.get("depthFloor")).toString() : undefined;
+    const q = await api(
+      "/checkout/quote?" + new URLSearchParams({ pair: state.pool.pairKey, amount, ...(maxIn ? { maxIn } : {}), ...(depthFloor ? { depthFloor } : {}) }),
+    );
+    // The card gateway's fee, from terms the user enters (BinTide ships none:
+    // the figure in the project description could not be verified).
+    const pct = f.get("gwPct") ? Number(f.get("gwPct")) : null;
+    let gateway = null;
+    if (pct !== null && pct >= 0) {
+      const amt = BigInt(amount);
+      let g = (amt * BigInt(Math.round(pct * 100)) + 9999n) / 10000n + (f.get("gwFlat") ? toUnits(f.get("gwFlat")) : 0n);
+      if (f.get("gwCap") && g > toUnits(f.get("gwCap"))) g = toUnits(f.get("gwCap"));
+      gateway = g;
+    }
+    state.checkoutGateway = gateway;
     let html = `<dl class="kv">
       <dt>Supplier receives</dt><dd>${fmt(q.amountOut)} ${esc(quoteL())} (exactly)</dd>
       <dt>You pay</dt><dd>${fmt(q.amountIn)} ADA</dd>
       <dt>Swap fee (stays in the bins)</dt><dd>${fmt(q.fee)} ADA</dd>
       ${q.protocolFee != null ? `<dt>Protocol fee (to the treasury)</dt><dd>${fmt(q.protocolFee)} ADA, paid on top</dd>` : ""}
       <dt>Bins used</dt><dd>${q.binsUsed}</dd>
+      ${q.depth ? `<dt>Depth near the price</dt><dd>${fmt(q.depth.near)} ${esc(quoteL())} (floor ${fmt(q.depth.floor)}; feed updated ${Math.round(q.depth.ageMs / 60000)} min ago)</dd>` : ""}
+      <dt>Network fee</dt><dd>shown after the build</dd>
+      ${gateway !== null ? `<dt>Your card gateway (your terms)</dt><dd>${fmt(gateway)} ${esc(quoteL())} on this invoice, before its own settlement delay</dd>` : ""}
+      <dt>Bridge or naira conversion</dt><dd>not measured (outside this build)</dd>
       <dt>Valid until</dt><dd>${new Date(q.validUntil).toLocaleTimeString()}</dd>
     </dl>`;
-    if (!q.fillable) html += `<p class="error">Cannot fill: ${esc(q.failure)}</p>`;
-    else if (maxIn && BigInt(q.amountIn) > BigInt(maxIn)) html += `<p class="error">Costs ${fmt(q.amountIn)} ADA, more than your limit of ${fmt(maxIn)} ADA: not built.</p>`;
+    if (!q.fillable) html += `<p class="error">Refused: ${esc(q.failure)}</p>`;
     else html += `<div class="actions"><button id="checkout-go">Build, sign and pay</button></div>`;
     $("#checkout-quote").innerHTML = html;
     const go = $("#checkout-go");
@@ -489,13 +511,15 @@ $("#checkout-form").addEventListener("submit", async (ev) => {
       go.onclick = async () => {
         try {
           needWallet();
-          const built = await api("/build/checkout", { pair: state.pool.pairKey, receive: "quote", amount, ...(maxIn ? { maxIn } : {}), recipient: f.get("recipient"), address: state.address });
+          const built = await api("/build/checkout", { pair: state.pool.pairKey, receive: "quote", amount, ...(maxIn ? { maxIn } : {}), ...(depthFloor ? { depthFloor } : {}), recipient: f.get("recipient"), address: state.address });
           const txHash = await signAndSubmit(built, "payment");
           $("#receipt").innerHTML = `<div class="card"><h3>Receipt</h3><dl class="kv">
             <dt>Paid to</dt><dd class="mono">${esc(f.get("recipient"))}</dd>
             <dt>Amount</dt><dd>${fmt(built.quote.amountOut)} ${esc(quoteL())} <span class="badge">TESTNET FIXTURE</span></dd>
             <dt>Cost</dt><dd>${fmt(built.quote.amountIn)} ADA, of which swap fee ${fmt(built.quote.fee)} ADA</dd>
             <dt>Network fee</dt><dd>${fmt(built.fee)} ADA, plus the minimum ADA the supplier's token output carries</dd>
+            <dt>Full cost on chain</dt><dd>${fmt(BigInt(built.quote.amountIn) + BigInt(built.quote.protocolFee ?? 0) + BigInt(built.fee))} ADA for ${fmt(built.quote.amountOut)} ${esc(quoteL())} (swap, swap fee, protocol fee and network fee)</dd>
+            ${state.checkoutGateway != null ? `<dt>Card gateway (your terms)</dt><dd>${fmt(state.checkoutGateway)} ${esc(quoteL())}</dd>` : ""}
             <dt>Off-ramp to naira</dt><dd>not measured (outside this build)</dd>
             <dt>Transaction</dt><dd class="mono">${esc(txHash)}</dd>
             <dt>Time</dt><dd>${new Date().toLocaleString()}</dd></dl></div>`;

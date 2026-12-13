@@ -13,6 +13,8 @@
 
 use aiken/collection/dict
 use aiken/collection/list
+use aiken/collection/pairs
+use aiken/interval.{Finite, IntervalBound}
 use cardano/address.{Address, Inline, Script}
 use cardano/assets.{PolicyId}
 use cardano/transaction.{
@@ -164,12 +166,30 @@ fn bin_address(pool_address: Address, stake_hash: Option<ByteArray>) -> Address 
   }
 }
 
+/// D-46: the epoch a POSIX time falls in, from an epoch start and length
+/// read from the chain at deployment.
+fn epoch_of(t: Int, origin_ms: Int, epoch_ms: Int) -> Int {
+  ( t - origin_ms ) / epoch_ms
+}
+
+fn lower_bound(tx: Transaction) -> Int {
+  expect IntervalBound { bound_type: Finite(lo), .. } = tx.validity_range.lower_bound
+  lo
+}
+
+fn upper_bound(tx: Transaction) -> Int {
+  expect IntervalBound { bound_type: Finite(hi), .. } = tx.validity_range.upper_bound
+  hi
+}
+
 validator pool_spend(
   pool_id: PolicyId,
   swap_hash: ByteArray,
   settings_policy: PolicyId,
   settings_name: ByteArray,
   stake_hash: Option<ByteArray>,
+  epoch_origin_ms: Int,
+  epoch_ms: Int,
 ) {
   spend(
     datum: Option<PoolDatum>,
@@ -216,6 +236,7 @@ validator pool_spend(
             price_num: ladder.price(config.base_price_num, config.step_bps, index),
             total_shares: 0,
             prev_input: None,
+            swept_epoch: 0,
           },
           bin_out.address == bin_address(own.output.address, stake_hash),
           bin_out.value == assets.add(
@@ -227,7 +248,7 @@ validator pool_spend(
         }
       }
       Deposit { out_ix } -> {
-        expect Bin { index, price_num, total_shares, .. } = datum
+        expect Bin { index, price_num, total_shares, swept_epoch, .. } = datum
         // P-5: a real bin carries its beacon.
         expect reserves.holds_only_beacon(own.output.value, pool_id, index)
         // H-7
@@ -268,12 +289,25 @@ validator pool_spend(
           } else {
             True
           },
+          // K-7 (D-46): in a staking pool, ADA comes in only while the bin's
+          // sweep for the current epoch has run; the transaction must expire
+          // within that epoch.
+          when stake_hash is {
+            Some(_) ->
+              config.base.policy != "" || dx == 0 || epoch_of(
+                upper_bound(tx),
+                epoch_origin_ms,
+                epoch_ms,
+              ) <= swept_epoch
+            None -> True
+          },
           // P-4, P-7, H-1: the continuing bin.
           pool_datum(out) == Bin {
             index,
             price_num,
             total_shares: new_total,
             prev_input: Some(own_ref),
+            swept_epoch,
           },
           out.address == own.output.address,
           reserves.holds_only_beacon(out.value, pool_id, index),
@@ -282,7 +316,7 @@ validator pool_spend(
       }
       // H-6: Settings are not read, so a pause never blocks a withdrawal.
       Withdraw { out_ix } -> {
-        expect Bin { index, price_num, total_shares, .. } = datum
+        expect Bin { index, price_num, total_shares, swept_epoch, .. } = datum
         expect reserves.holds_only_beacon(own.output.value, pool_id, index)
         let (_, config, _, _) = find_pool_state(tx.reference_inputs, pool_id)
         expect Some(out) = list.at(tx.outputs, out_ix)
@@ -303,6 +337,7 @@ validator pool_spend(
             price_num,
             total_shares: total_shares - burned,
             prev_input: Some(own_ref),
+            swept_epoch,
           },
           out.address == own.output.address,
           reserves.holds_only_beacon(out.value, pool_id, index),
@@ -313,16 +348,29 @@ validator pool_spend(
       // script runs (its withdrawal is present); it checks the amounts.
       Sweep { out_ix } -> {
         expect Some(h) = stake_hash
-        expect Bin { index, price_num, total_shares, .. } = datum
+        expect Bin { index, price_num, total_shares, swept_epoch, .. } = datum
         expect reserves.holds_only_beacon(own.output.value, pool_id, index)
         expect Some(out) = list.at(tx.outputs, out_ix)
+        // H-8: without the stake script's withdrawal nothing checks amounts.
+        let reward =
+          when pairs.get_first(tx.withdrawals, Script(h)) is {
+            Some(r) -> r
+            None -> -1
+          }
+        // K-8 (D-46): the sweep stamps the epoch it ran in (the lower bound
+        // cannot be later than the real time). A sweep of nothing only
+        // stamps a bin not yet swept this epoch.
+        let now_epoch = epoch_of(lower_bound(tx), epoch_origin_ms, epoch_ms)
         and {
-          authorization.is_authorized(Script(h), tx.extra_signatories, tx.withdrawals),
+          reward >= 0,
+          now_epoch >= swept_epoch,
+          reward > 0 || now_epoch > swept_epoch,
           pool_datum(out) == Bin {
             index,
             price_num,
             total_shares,
             prev_input: Some(own_ref),
+            swept_epoch: now_epoch,
           },
           out.address == own.output.address,
           assets.without_lovelace(out.value) == assets.without_lovelace(own.output.value),
@@ -353,6 +401,8 @@ fn run_spend(datum: PoolDatum, redeemer: SpendRedeemer, own: OutputReference, t:
     test_settings_policy,
     test_settings_token_name,
     None,
+    0,
+    1_000_000,
     Some(datum),
     redeemer,
     own,
@@ -451,12 +501,12 @@ test create_bin_must_set_bit() {
 }
 
 test create_bin_wrong_price_rejected() {
-  let wrong = Output { ..bin_output(3, 0, 0, 0, None), datum: InlineDatum(Bin { index: 3, price_num: price(3) + 1, total_shares: 0, prev_input: None }) }
+  let wrong = Output { ..bin_output(3, 0, 0, 0, None), datum: InlineDatum(Bin { index: 3, price_num: price(3) + 1, total_shares: 0, prev_input: None, swept_epoch: 0 }) }
   !run_add_bin(3, add_bin_tx(3, pool_output(0, bins_with([0, 3]), Some(ref(0))), wrong, beacon(3, 1), False))
 }
 
 test create_bin_with_shares_already_rejected() {
-  let wrong = Output { ..bin_output(3, 0, 0, 0, None), datum: InlineDatum(Bin { index: 3, price_num: price(3), total_shares: 5, prev_input: None }) }
+  let wrong = Output { ..bin_output(3, 0, 0, 0, None), datum: InlineDatum(Bin { index: 3, price_num: price(3), total_shares: 5, prev_input: None, swept_epoch: 0 }) }
   !run_add_bin(3, add_bin_tx(3, pool_output(0, bins_with([0, 3]), Some(ref(0))), wrong, beacon(3, 1), False))
 }
 
@@ -595,7 +645,7 @@ test bin_output_extra_pool_token_rejected() {
 }
 
 test bin_output_changed_price_rejected() {
-  let out = Output { ..bin_output(1, 10_050_000, 25_000_000, 0, Some(ref(1))), datum: InlineDatum(Bin { index: 1, price_num: price(1) + 1, total_shares: 10_050_000, prev_input: Some(ref(1)) }) }
+  let out = Output { ..bin_output(1, 10_050_000, 25_000_000, 0, Some(ref(1))), datum: InlineDatum(Bin { index: 1, price_num: price(1) + 1, total_shares: 10_050_000, prev_input: Some(ref(1)), swept_epoch: 0 }) }
   !run_deposit(1, 0, deposit_tx(bin_input(1, 1, 0, 0, 0), out, shares(1, 10_049_000), False))
 }
 
@@ -706,6 +756,8 @@ fn run_spend_staked(datum: PoolDatum, redeemer: SpendRedeemer, own: OutputRefere
     test_settings_policy,
     test_settings_token_name,
     Some(stake_hash),
+    0,
+    1_000_000,
     Some(datum),
     redeemer,
     own,
@@ -754,7 +806,7 @@ test unstaked_pool_bin_at_staked_address_rejected() {
 /// Bin 1 at the staked address, holding 30 ADA; the sweep adds `gain`.
 fn sweep_tx(out: Output, withdraws: Bool) -> Tx {
   let bin_in = Input { output_reference: ref(1), output: Output { ..bin_output(1, 100, 30_000_000, 0, None), address: staked_address() } }
-  let t = fixtures.tx([bin_in, user_input(5)], [], [out], assets.zero)
+  let t = Tx { ..fixtures.tx([bin_in, user_input(5)], [], [out], assets.zero), validity_range: interval.between(3_100_000, 3_200_000) }
   if withdraws {
     Tx { ..t, withdrawals: [Pair(Script(stake_hash), 1_000_000)] }
   } else {
@@ -762,8 +814,17 @@ fn sweep_tx(out: Output, withdraws: Bool) -> Tx {
   }
 }
 
+/// Test epochs: origin 0, 1_000_000 ms long; the sweep runs in epoch 3.
+fn stamped(d: PoolDatum, e: Int) -> PoolDatum {
+  expect Bin { index, price_num, total_shares, prev_input, .. } = d
+  Bin { index, price_num, total_shares, prev_input, swept_epoch: e }
+}
+
 fn swept(gain: Int) -> Output {
-  Output { ..bin_output(1, 100, 30_000_000 + gain, 0, Some(ref(1))), address: staked_address() }
+  let o = bin_output(1, 100, 30_000_000 + gain, 0, Some(ref(1)))
+  expect InlineDatum(raw) = o.datum
+  expect d: PoolDatum = raw
+  Output { ..o, address: staked_address(), datum: InlineDatum(stamped(d, 3)) }
 }
 
 fn bin1() -> PoolDatum {
@@ -789,7 +850,7 @@ test sweep_changing_tusd_rejected() {
 }
 
 test sweep_changing_shares_rejected() {
-  let out = Output { ..swept(1_000_000), datum: InlineDatum(fixtures.bin_datum(1, 101, Some(ref(1)))) }
+  let out = Output { ..swept(1_000_000), datum: InlineDatum(stamped(fixtures.bin_datum(1, 101, Some(ref(1))), 3)) }
   !run_spend_staked(bin1(), Sweep { out_ix: 0 }, ref(1), sweep_tx(out, True))
 }
 
@@ -800,4 +861,80 @@ test sweep_moving_the_bin_rejected() {
 
 test sweep_on_an_unstaked_pool_rejected() fail {
   run_spend(bin1(), Sweep { out_ix: 0 }, ref(1), sweep_tx(swept(1_000_000), True))
+}
+
+// ------------------------------- rewards count from the next epoch (D-46)
+
+/// The 5 ADA deposit of `deposit_shares_rounded_down`, into a bin of a
+/// staking pool swept in epoch `swept`, valid from `lo` to `hi`.
+fn staked_deposit(swept: Int, lo: Int, hi: Int, x_in: Int, y_in: Int) -> (PoolDatum, Tx) {
+  let d = stamped(fixtures.bin_datum(1, 10_050_000, None), swept)
+  let bin_in = Input { output_reference: ref(1), output: Output { ..bin_output(1, 10_050_000, 25_000_000, 0, None), address: staked_address(), datum: InlineDatum(d) } }
+  let out = Output { ..bin_output(1, 12_060_000, 25_000_000 + x_in, y_in, Some(ref(1))), address: staked_address(), datum: InlineDatum(stamped(fixtures.bin_datum(1, 12_060_000, Some(ref(1))), swept)) }
+  let t = deposit_tx(bin_in, out, shares(1, 2_010_000), False)
+  (d, Tx { ..t, validity_range: interval.between(lo, hi) })
+}
+
+fn run_staked_deposit(p: (PoolDatum, Tx)) -> Bool {
+  run_spend_staked(p.1st, Deposit { out_ix: 0 }, ref(1), p.2nd)
+}
+
+test staked_deposit_after_this_epochs_sweep_accepted() {
+  // K-7: swept in epoch 3, the deposit expires within epoch 3.
+  run_staked_deposit(staked_deposit(3, 3_100_000, 3_999_999, 5_000_000, 0))
+}
+
+test staked_deposit_before_this_epochs_sweep_rejected() {
+  // K-7: swept in epoch 2; in epoch 3 the ADA would share epoch 3's sweep.
+  !run_staked_deposit(staked_deposit(2, 3_100_000, 3_200_000, 5_000_000, 0))
+}
+
+test staked_deposit_valid_into_the_next_epoch_rejected() {
+  // K-7: a transaction that could land in epoch 4, before epoch 4's sweep.
+  !run_staked_deposit(staked_deposit(3, 3_100_000, 4_000_000, 5_000_000, 0))
+}
+
+test staked_deposit_without_an_upper_bound_rejected() fail {
+  let (d, t) = staked_deposit(3, 3_100_000, 3_200_000, 5_000_000, 0)
+  run_staked_deposit((d, Tx { ..t, validity_range: interval.after(3_100_000) }))
+}
+
+test staked_deposit_keeping_the_stamp_required() {
+  // The continuing bin must keep the swept epoch; it cannot stamp itself.
+  let (d, t) = staked_deposit(2, 3_100_000, 3_200_000, 5_000_000, 0)
+  expect [o] = t.outputs
+  let restamped = Output { ..o, datum: InlineDatum(stamped(fixtures.bin_datum(1, 12_060_000, Some(ref(1))), 3)) }
+  !run_staked_deposit((d, Tx { ..t, outputs: [restamped] }))
+}
+
+test unstaked_pool_deposit_needs_no_sweep() {
+  // The same deposit in a pool that does not stake: no epoch rule.
+  let (_, t) = staked_deposit(0, 3_100_000, 3_200_000, 5_000_000, 0)
+  let unstake = fn(o: Output) { Output { ..o, address: fixtures.pool_address() } }
+  let t2 = Tx { ..t, inputs: list.map(t.inputs, fn(i) { if i.output_reference == ref(1) { Input { ..i, output: unstake(i.output) } } else { i } }), outputs: list.map(t.outputs, unstake) }
+  run_spend(stamped(fixtures.bin_datum(1, 10_050_000, None), 0), Deposit { out_ix: 0 }, ref(1), t2)
+}
+
+fn zero_sweep(swept_before: Int) -> Tx {
+  let d = stamped(fixtures.bin_datum(1, 100, None), swept_before)
+  let bin_in = Input { output_reference: ref(1), output: Output { ..bin_output(1, 100, 30_000_000, 0, None), address: staked_address(), datum: InlineDatum(d) } }
+  Tx { ..fixtures.tx([bin_in, user_input(5)], [], [swept(0)], assets.zero), validity_range: interval.between(3_100_000, 3_200_000), withdrawals: [Pair(Script(stake_hash), 0)] }
+}
+
+test zero_sweep_stamps_a_stale_bin_accepted() {
+  // K-8: nothing to sweep, but the bin was last swept in epoch 2.
+  run_spend_staked(stamped(fixtures.bin_datum(1, 100, None), 2), Sweep { out_ix: 0 }, ref(1), zero_sweep(2))
+}
+
+test zero_sweep_twice_in_an_epoch_rejected() {
+  // K-8: already swept in epoch 3; a second empty sweep only spends the bin.
+  !run_spend_staked(stamped(fixtures.bin_datum(1, 100, None), 3), Sweep { out_ix: 0 }, ref(1), zero_sweep(3))
+}
+
+test sweep_stamping_a_later_epoch_rejected() {
+  // K-8: the stamp is the lower bound's epoch, never one the sweeper picks.
+  let t = sweep_tx(swept(1_000_000), True)
+  expect [o] = t.outputs
+  let ahead = Output { ..o, datum: InlineDatum(stamped(fixtures.bin_datum(1, 100, Some(ref(1))), 4)) }
+  !run_spend_staked(bin1(), Sweep { out_ix: 0 }, ref(1), Tx { ..t, outputs: [ahead] })
 }

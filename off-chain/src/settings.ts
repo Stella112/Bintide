@@ -265,6 +265,11 @@ export async function launchSettings(
     },
     applyAuth: { kind: "key", hash: authKeyHash },
     networkId: networkConfig(input.network).networkId === 1 ? 1 : 0,
+    // A propose keeps this output's value while its datum grows to hold the
+    // current and the proposed values (with a fee credential, 1_560_220
+    // lovelace measured on the devnet, gate20); the library's default is
+    // 1.5 ADA.
+    minUtxoLovelace: 3_000_000n,
   });
   const built = await builder.build(parts, { payer: input.wallet });
   return { built, deployment };

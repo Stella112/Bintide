@@ -32,6 +32,7 @@ import {
   unitOf,
   type AssetId,
   type BinState,
+  type EpochClock,
   type OutRef,
   type PoolState,
   type SwapQuote,
@@ -68,6 +69,8 @@ export type PoolRecord = {
   refScripts: { policy: OutRef; spend: OutRef; swap: OutRef; stake?: OutRef };
   /** D-40: a staked pool's stake operator (its bins carry the pool's stake script). */
   stake?: { operator: string };
+  /** D-46: a staked pool's epoch clock, read from the chain at deployment. */
+  epoch?: EpochClock;
   /** The pool's price observation, if one was created. */
   observation?: ObservationParams;
   /** The pool's Range Cover, if deployed; it needs the observation. */
@@ -84,6 +87,8 @@ export type CoverRecord = {
   /** Where the TESTNET FIXTURE feed publishes signed prices. */
   feedAddress: string;
   params?: Partial<Record<keyof typeof DEMO_COVER, string>>;
+  /** D-45: the cover pool's stake operator; its capital is delegated and earns rewards. */
+  stakeOperator?: string;
 };
 
 /** The cover status of one policy, as a position view shows it. */
@@ -298,7 +303,23 @@ type Entry = { record: PoolRecord; pool: BinTidePool; observation?: BinTideObser
 function coverParams(poolId: string, observationHash: string, r: CoverRecord): CoverParams {
   const p = { ...DEMO_COVER } as Record<keyof typeof DEMO_COVER, bigint>;
   for (const [k, v] of Object.entries(r.params ?? {})) p[k as keyof typeof DEMO_COVER] = BigInt(v as string);
-  return { poolId, observationHash, feedKey: r.feedKey, ...p };
+  return { poolId, observationHash, feedKey: r.feedKey, ...p, ...(r.stakeOperator ? { stakeOperator: r.stakeOperator } : {}) };
+}
+
+export type SwapStats = { built: number; stale: number; rebuilt: number; failed: number };
+
+/** The price feed's depth on the side a checkout consumes, against its floor. */
+export type CheckoutDepth = { near: bigint; floor: bigint; ageMs: number; stale: boolean };
+
+/**
+ * Item 8: a card gateway's fee on `amount`, from terms the caller supplies
+ * (percentage in bps, a flat fee, a cap, all in the amount's unit). BinTide
+ * ships no gateway's price list: the one in the project description could not
+ * be verified (docs/VERIFIED.md).
+ */
+export function gatewayFee(amount: bigint, terms: { bps: bigint; flat?: bigint; cap?: bigint }): bigint {
+  const fee = (amount * terms.bps + 9_999n) / 10_000n + (terms.flat ?? 0n);
+  return terms.cap !== undefined && fee > terms.cap ? terms.cap : fee;
 }
 
 /** The plan a quote was made from, kept out of the JSON view. */
@@ -327,7 +348,7 @@ export class BinTide {
   constructor(private readonly options: BinTideOptions) {
     const input = { provider: options.provider, network: options.network, wallet: options.wallet };
     this.entries = options.pools.map((record) => {
-      const pool = new BinTidePool(input, { seed: record.seed, settings: record.settings, refScripts: record.refScripts, stake: record.stake });
+      const pool = new BinTidePool(input, { seed: record.seed, settings: record.settings, refScripts: record.refScripts, stake: record.stake, epoch: record.epoch });
       const observation = record.observation ? new BinTideObservation(input, pool, record.observation) : undefined;
       const cover =
         record.cover && observation
@@ -616,15 +637,48 @@ export class BinTide {
   async buildSwap(quote: SwapQuoteView, payer?: Payer, recipient?: { address: string; value: Record<string, bigint> }): Promise<BuiltTx> {
     if (!quote.fillable) throw new Error(quote.failure ?? "the quote cannot be filled");
     const { e } = await this.resolve(quote.poolId);
+    const st = this.statsOf(quote.poolId);
     const plan = plans.get(quote);
     if (!plan) {
       const fresh = await this.quoteSwap(quote.request);
-      this.checkAgainst(quote, fresh);
+      const moved = quote.dependsOn.some((r, i) => !fresh.dependsOn[i] || !same(r, fresh.dependsOn[i]!));
+      try {
+        this.checkAgainst(quote, fresh);
+      } catch (err) {
+        st.failed += 1;
+        throw err;
+      }
+      if (moved) st.rebuilt += 1;
       return this.buildSwap(fresh, payer, recipient);
     }
     const spent = await this.spentOf(e, quote.dependsOn);
-    if (spent.length) throw new StaleQuoteError(spent);
+    if (spent.length) {
+      st.stale += 1;
+      throw new StaleQuoteError(spent);
+    }
+    st.built += 1;
     return e.pool.buildSwap(plan.state, plan.swap, payer, quote.validUntil, recipient);
+  }
+
+  /** Swap outcomes this SDK instance has seen (item 9): how often state moved under a quote. */
+  private readonly stats = new Map<string, SwapStats>();
+  private readonly statsSince = Date.now();
+  private statsOf(poolId: string): SwapStats {
+    let st = this.stats.get(poolId);
+    if (!st) this.stats.set(poolId, (st = { built: 0, stale: 0, rebuilt: 0, failed: 0 }));
+    return st;
+  }
+
+  /**
+   * How often swaps built here found their bins spent (stale), were rebuilt
+   * against current UTxOs, or could no longer be filled within their limits.
+   * Counted by this SDK instance (an API server: since it started), not read
+   * from the chain.
+   */
+  swapStats(poolId: string): SwapStats & { since: number; staleRate: number | null } {
+    const st = { ...this.statsOf(poolId) };
+    const tries = st.built + st.stale;
+    return { ...st, since: this.statsSince, staleRate: tries > 0 ? st.stale / tries : null };
   }
 
   /** A failure caused by state that moved: a stale quote, or a rejected submission whose inputs are now spent. */
@@ -723,8 +777,10 @@ export class BinTide {
           current = fresh;
         }
         rebuilt = true;
+        this.statsOf(quote.poolId).rebuilt += 1;
       }
     }
+    if (await this.isStale(lastError, current).catch(() => false)) this.statsOf(quote.poolId).failed += 1;
     throw lastError;
   }
 
@@ -933,12 +989,24 @@ export class BinTide {
    * from the payer's other asset in one transaction (an exact-output swap whose
    * output goes to the recipient). `maxIn` refuses a quote that costs more.
    */
-  async quoteCheckout(pair: Pair, buy: "base" | "quote", amount: bigint, maxIn?: bigint): Promise<SwapQuoteView> {
+  async quoteCheckout(pair: Pair, buy: "base" | "quote", amount: bigint, maxIn?: bigint, depthFloor?: bigint): Promise<SwapQuoteView & { depth?: CheckoutDepth }> {
     const q = await this.quoteSwap({ pair, side: buy === "base" ? "buy" : "sell", amount, exact: "out" });
     if (q.fillable && maxIn !== undefined && q.amountIn > maxIn) {
       return { ...q, fillable: false, failure: `costs ${q.amountIn}, more than the limit ${maxIn}` };
     }
-    return q;
+    // Item 8: refuse when the price feed shows the side this payment consumes
+    // thinner than the floor (default: twice the amount), or the feed is stale.
+    const floor = depthFloor ?? amount * 2n;
+    const price = await this.getPrice(pair);
+    const o = price.observation;
+    if (!o) return { ...q, fillable: false, failure: "the pool has no price observation to check its depth against the floor" };
+    const near = buy === "quote" ? o.bidNear : o.askNear;
+    const depth: CheckoutDepth = { near, floor, ageMs: o.ageMs, stale: o.stale };
+    if (o.stale) return { ...q, depth, fillable: false, failure: `the price observation is stale (${Math.round(o.ageMs / 60_000)} min old): update it first` };
+    if (q.fillable && near < floor) {
+      return { ...q, depth, fillable: false, failure: `depth near the price is ${near}, below the floor ${floor}: refused so a thin pool cannot give a bad rate` };
+    }
+    return { ...q, depth };
   }
 
   async buildCheckout(quote: SwapQuoteView, payer: Payer, recipient: string): Promise<BuiltTx> {

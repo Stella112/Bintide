@@ -87,6 +87,11 @@ All tests are in `on-chain/validators/observation.ak`; the devnet path is `e2e_o
 | Two competing swaps on one bin: exactly one lands, the SDK rebuilds the other | **Passing:** devnet `e2e_competing_swaps_rebuild`. The second transaction built on the old state is rejected by the ledger; `buildSwap` refuses the stale quote; `executeSwap` rebuilds it and it lands with the quoted output. |
 | Dust bins cannot stop a swap from being built within the limits, or the SDK says why | **Partly open.** Anyone can add an empty bin (paying its 2 ADA rent, kept by the bin for good), and a swap must step through every existing bin, so empty bins use up the 20-bin cap. A swap is never blocked: a long move takes several transactions, and the SDK quote reports `the swap needs more than 20 bins`. There is no test of this report yet. |
 
+| ADA deposited into a staked pool cannot take rewards earned before it (K-7, D-46) | **Passing:** `staked_deposit_before_this_epochs_sweep_rejected`, `staked_deposit_valid_into_the_next_epoch_rejected`, `staked_deposit_without_an_upper_bound_rejected` |
+| The feed rebate cannot drain the treasury (T-5, D-43) | **Passing:** the `feed_rebate_*` tests: capped per update, once per interval, only with the named observation |
+| A treasury ladder cannot take more than voted, or keep the shares (T-6, D-47) | **Passing:** the `ladder_*` tests |
+| The cover pool's rewards cannot leave it, and its stake cannot be redirected (K-6, D-45) | **Passing:** the `cover_sweep_*` and `cover_stake` tests |
+
 ## Last run
 
 The phase 6 gate, on a fresh clone of commit `b9caf88`:

@@ -454,6 +454,31 @@ export const routes: Route[] = [
     handler: (sdk, input) => sdk.compareFlatPool(pair(input), oneOf(input, "side", ["buy", "sell"] as const), big(input, "amount")!),
   },
   {
+    method: "GET",
+    path: "/checkout/quote",
+    summary: "Quote a checkout: what paying a recipient an exact amount of the quote asset costs, with the depth check",
+    params: [
+      { ...PAIR, in: "query" },
+      { name: "amount", in: "query", required: true, type: "string", description: "Exactly what the recipient gets, in the quote asset's smallest unit." },
+      { name: "maxIn", in: "query", required: false, type: "string", description: "Refuse if the payer would pay more than this." },
+      { name: "depthFloor", in: "query", required: false, type: "string", description: "Refuse if the feed shows less than this near the price (default: twice the amount), or is stale." },
+    ],
+    returns: "The exact-output quote, with `depth` (the feed's depth on the side the payment consumes, its floor and age); fillable is false with a failure reason when the limit, the floor or a stale feed refuses it.",
+    handler: (sdk, input) => sdk.quoteCheckout(pair(input), "quote", big(input, "amount")!, big(input, "maxIn", true), big(input, "depthFloor", true)),
+  },
+  {
+    method: "GET",
+    path: "/stats/{pair}",
+    summary: "How often swaps built by this API found their bins spent, were rebuilt, or failed",
+    params: [{ ...PAIR, in: "path" }],
+    returns: "Counts since this API process started (`since`, POSIX ms): built, stale (a bin it used was spent first), rebuilt against current UTxOs, failed (could no longer be filled within the quote's limits), and staleRate. Counted by this server, not read from the chain.",
+    handler: async (sdk, input) => {
+      const info = (await sdk.discoverPools(pair(input)))[0];
+      if (!info) throw new BadRequest("no pool for that pair", 404);
+      return sdk.swapStats(info.poolId);
+    },
+  },
+  {
     method: "POST",
     path: "/build/checkout",
     summary: "Build an unsigned checkout: pay a recipient an exact amount, swapping in the same transaction",
@@ -463,13 +488,14 @@ export const routes: Route[] = [
       receive: { description: '"quote" (e.g. pay tUSD) or "base": the asset the recipient gets.', type: "string", required: true },
       amount: { description: "Exactly what the recipient gets, in the asset's smallest unit.", type: "string", required: true },
       maxIn: { description: "Refuse if the payer would pay more than this.", type: "string", required: false },
+      depthFloor: { description: "Refuse if the price feed shows less than this of the received asset within the near band of the price (default: twice the amount), or if the feed is stale.", type: "string", required: false },
       recipient: { description: "The recipient's address (bech32 or CIP-30 hex).", type: "string", required: true },
       ...ADDRESS,
     },
     returns: "The exact-output quote (what the payer pays, the fee, the bins used) and the unsigned transaction. The recipient's output holds exactly the amount, plus the minimum ADA a token output needs.",
     handler: async (sdk, input) => {
       const receive = oneOf(input, "receive", ["base", "quote"] as const);
-      const q = await sdk.quoteCheckout(pair(input), receive, big(input, "amount")!, big(input, "maxIn", true));
+      const q = await sdk.quoteCheckout(pair(input), receive, big(input, "amount")!, big(input, "maxIn", true), big(input, "depthFloor", true));
       if (!q.fillable) throw new BadRequest(q.failure ?? "the checkout cannot be filled", 422);
       return { quote: q, ...unsigned(await sdk.buildCheckout(q, address(input, "address"), address(input, "recipient"))) };
     },

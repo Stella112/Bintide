@@ -14,7 +14,17 @@
 ////   treasury inputs held goes back to the treasury's own address (T-2).
 //// - `treasury_keep(proposal_policy, treasury_hash)`, the "no" effect: it
 ////   runs only as the winner, and then no treasury input may be spent (T-3).
-//// - Both effects run as withdraw-0, so their reward accounts must be
+//// - `treasury_ladder(proposal_policy, treasury_hash, pool_id, asset_policy,
+////   asset_name, amount, bins)`, an effect for a treasury ladder (D-47): it
+////   runs only as the winner; at most `amount` of the asset leaves the
+////   treasury, all of it into the approved `bins` of the pool `pool_id`
+////   (their own deposit rules make each one-sided), every share they mint
+////   goes to the treasury, and everything else comes back (T-6).
+//// - The feed rebate (D-43, T-5): without a vote, a transaction that updates
+////   the pool's price observation at least `min_interval_ms` after its last
+////   update may take at most `rebate` lovelace from the treasury, which is
+////   funded by the protocol share of swap fees; everything else comes back.
+//// - The effects run as withdraw-0, so their reward accounts must be
 ////   registered: anyone may register them; no other certificate (T-4).
 ////
 //// A vote approves a script hash: a proposal whose winning effect is some
@@ -41,6 +51,9 @@ use contracts_library/dao/types.{
   ProposalThresholds, ProposalTimingConfig, TallyVotes,
 }
 use contracts_library/dao/utils.{spend_redeemer}
+use bintide/names
+use bintide/observe
+use bintide/types.{Observation} as bintide_types
 
 /// The poll this transaction closes with a winner that runs, if exactly one.
 fn executed_winner(
@@ -144,6 +157,158 @@ fn paid_out(
   }
 }
 
+/// What the treasury's inputs hold, and what the transaction pays back to its
+/// own address.
+fn held_and_back(treasury_hash: ScriptHash, self: Transaction) -> (Assets, Assets) {
+  let held = sum(
+    list.filter_map(
+      self.inputs,
+      fn(i) {
+        if is_treasury(i, treasury_hash) {
+          Some(i.output.value)
+        } else {
+          None
+        }
+      },
+    ),
+  )
+  let back = sum(
+    list.filter_map(
+      self.outputs,
+      fn(o) {
+        if o.address == treasury_address(treasury_hash) {
+          Some(o.value)
+        } else {
+          None
+        }
+      },
+    ),
+  )
+  (held, back)
+}
+
+/// Every positive entry of `owed` comes back.
+fn all_back(owed: Assets, back: Assets) -> Bool {
+  list.all(
+    assets.flatten(owed),
+    fn(e) { e.3rd <= 0 || assets.quantity_of(back, e.1st, e.2nd) >= e.3rd },
+  )
+}
+
+fn observation_datum(o: Output) -> Observation {
+  expect InlineDatum(raw) = o.datum
+  expect d: Observation = raw
+  d
+}
+
+/// T-5: the pool's observation (its NFT under `observation_hash`) is spent
+/// and continues with a `last_update` at least `min_interval_ms` later, and at
+/// most `rebate` lovelace leaves the treasury.
+fn feed_rebate(
+  treasury_hash: ScriptHash,
+  observation_hash: ScriptHash,
+  rebate: Int,
+  min_interval_ms: Int,
+  self: Transaction,
+) -> Bool {
+  let is_obs =
+    fn(o: Output) {
+      o.address.payment_credential == Script(observation_hash) && assets.quantity_of(
+        o.value,
+        observation_hash,
+        observe.nft_name,
+      ) == 1
+    }
+  when
+    (
+      list.filter(self.inputs, fn(i) { is_obs(i.output) }),
+      list.filter(self.outputs, is_obs),
+    )
+  is {
+    ([old], [new]) -> {
+      let (held, back) = held_and_back(treasury_hash, self)
+      and {
+        observation_datum(new).last_update - observation_datum(old.output).last_update >= min_interval_ms,
+        all_back(
+          assets.add(held, assets.ada_policy_id, assets.ada_asset_name, -rebate),
+          back,
+        ),
+      }
+    }
+    _ -> False
+  }
+}
+
+/// T-6: the ladder. `taken` of the asset left the treasury, at most `amount`;
+/// the approved bins' reserves of it grew by at least `taken`; the shares
+/// minted for them and everything else come back.
+fn laddered(
+  treasury_hash: ScriptHash,
+  pool_id: PolicyId,
+  asset_policy: PolicyId,
+  asset_name: ByteArray,
+  amount: Int,
+  bins: List<Int>,
+  self: Transaction,
+) -> Bool {
+  let (held, back) = held_and_back(treasury_hash, self)
+  let taken =
+    assets.quantity_of(held, asset_policy, asset_name) - assets.quantity_of(
+      back,
+      asset_policy,
+      asset_name,
+    )
+  let bin_amount =
+    fn(outputs: List<Output>, index: Int) {
+      list.foldl(
+        outputs,
+        0,
+        fn(o, acc) {
+          if assets.quantity_of(o.value, pool_id, names.beacon_name(index)) == 1 {
+            acc + assets.quantity_of(o.value, asset_policy, asset_name)
+          } else {
+            acc
+          }
+        },
+      )
+    }
+  let spent = list.map(self.inputs, fn(i) { i.output })
+  let gained =
+    list.foldl(
+      bins,
+      0,
+      fn(index, acc) {
+        acc + bin_amount(self.outputs, index) - bin_amount(spent, index)
+      },
+    )
+  let minted =
+    list.foldl(
+      bins,
+      assets.zero,
+      fn(index, acc) {
+        assets.add(
+          acc,
+          pool_id,
+          names.share_name(index),
+          assets.quantity_of(self.mint, pool_id, names.share_name(index)),
+        )
+      },
+    )
+  and {
+    amount > 0,
+    taken > 0,
+    taken <= amount,
+    gained >= taken,
+    all_back(
+      assets.merge(
+        assets.add(held, asset_policy, asset_name, -taken),
+        minted,
+      ),
+      back,
+    ),
+  }
+}
+
 fn registers(certificate: Certificate) -> Bool {
   when certificate is {
     RegisterCredential { .. } -> True
@@ -151,15 +316,26 @@ fn registers(certificate: Certificate) -> Bool {
   }
 }
 
-validator treasury(proposal_policy: PolicyId) {
+validator treasury(
+  proposal_policy: PolicyId,
+  observation_hash: ScriptHash,
+  rebate: Int,
+  min_interval_ms: Int,
+) {
   spend(
     _datum: Option<Data>,
     _redeemer: Data,
-    _own: OutputReference,
+    own: OutputReference,
     self: Transaction,
   ) {
-    // T-1
-    executed_winner(proposal_policy, self) != None
+    expect Some(me) = transaction.find_input(self.inputs, own)
+    expect Script(treasury_hash) = me.output.address.payment_credential
+    or {
+      // T-1
+      executed_winner(proposal_policy, self) != None,
+      // T-5
+      feed_rebate(treasury_hash, observation_hash, rebate, min_interval_ms, self),
+    }
   }
 
   else(_) {
@@ -183,6 +359,33 @@ validator treasury_payout(
 
   // Anyone may register the effect's reward account (it pays the deposit),
   // which a withdraw-0 needs; no other certificate (T-4).
+  publish(_redeemer: Data, certificate: Certificate, _self: Transaction) {
+    registers(certificate)
+  }
+
+  else(_) {
+    fail
+  }
+}
+
+validator treasury_ladder(
+  proposal_policy: PolicyId,
+  treasury_hash: ScriptHash,
+  pool_id: PolicyId,
+  asset_policy: PolicyId,
+  asset_name: ByteArray,
+  amount: Int,
+  bins: List<Int>,
+) {
+  withdraw(_redeemer: Data, account: Credential, self: Transaction) {
+    expect Script(own) = account
+    and {
+      am_i_the_winner(proposal_policy, own, self),
+      laddered(treasury_hash, pool_id, asset_policy, asset_name, amount, bins, self),
+    }
+  }
+
+  // T-4
   publish(_redeemer: Data, certificate: Certificate, _self: Transaction) {
     registers(certificate)
   }
@@ -336,6 +539,9 @@ fn payout_runs(tx: Transaction) -> Bool {
 test treasury_spend_in_an_executed_poll_accepted() {
   treasury.spend(
     t_proposal,
+    t_obs,
+    1_000_000,
+    600_000,
     None,
     Void,
     t_ref(1),
@@ -349,16 +555,16 @@ test treasury_spend_without_a_poll_rejected() {
     inputs: [t_treasury_input(1, assets.from_lovelace(20_000_000))],
     redeemers: [],
   }
-  !treasury.spend(t_proposal, None, Void, t_ref(1), tx)
+  !treasury.spend(t_proposal, t_obs, 1_000_000, 600_000, None, Void, t_ref(1), tx)
 }
 
 test treasury_spend_poll_closed_without_winner_rejected() {
-  !treasury.spend(t_proposal, None, Void, t_ref(1), t_tx(None, t_fair()))
+  !treasury.spend(t_proposal, t_obs, 1_000_000, 600_000, None, Void, t_ref(1), t_tx(None, t_fair()))
 }
 
 test treasury_spend_winner_not_run_rejected() {
   let tx = Transaction { ..t_tx(Some(t_payout), t_fair()), withdrawals: [] }
-  !treasury.spend(t_proposal, None, Void, t_ref(1), tx)
+  !treasury.spend(t_proposal, t_obs, 1_000_000, 600_000, None, Void, t_ref(1), tx)
 }
 
 test treasury_spend_poll_not_closing_rejected() {
@@ -367,7 +573,7 @@ test treasury_spend_poll_not_closing_rejected() {
     ..t_tx(Some(t_payout), t_fair()),
     redeemers: [Pair(Spend(t_ref(0)), r)],
   }
-  !treasury.spend(t_proposal, None, Void, t_ref(1), tx)
+  !treasury.spend(t_proposal, t_obs, 1_000_000, 600_000, None, Void, t_ref(1), tx)
 }
 
 test treasury_spend_imposter_poll_rejected() {
@@ -376,7 +582,7 @@ test treasury_spend_imposter_poll_rejected() {
     ..base,
     inputs: [t_poll_input(0, t_imposter), ..list.drop(base.inputs, 1)],
   }
-  !treasury.spend(t_proposal, None, Void, t_ref(1), tx)
+  !treasury.spend(t_proposal, t_obs, 1_000_000, 600_000, None, Void, t_ref(1), tx)
 }
 
 test treasury_spend_two_polls_rejected() {
@@ -386,7 +592,7 @@ test treasury_spend_two_polls_rejected() {
     inputs: [t_poll_input(3, t_proposal), ..base.inputs],
     redeemers: [Pair(Spend(t_ref(3)), t_end(Some(t_payout))), ..base.redeemers],
   }
-  !treasury.spend(t_proposal, None, Void, t_ref(1), tx)
+  !treasury.spend(t_proposal, t_obs, 1_000_000, 600_000, None, Void, t_ref(1), tx)
 }
 
 test payout_pays_and_returns_the_rest_accepted() {
@@ -515,4 +721,179 @@ test effect_deregistration_rejected() {
     UnregisterCredential { credential: Script(t_payout), refund: Never },
     placeholder,
   )
+}
+
+// ------------------------------------------------- feed rebate (D-43, T-5)
+
+const t_obs = #"f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0"
+
+fn t_observation(at: Int, nft_policy: ScriptHash) -> Output {
+  Output {
+    address: address.from_script(t_obs),
+    value: assets.from_lovelace(3_000_000) |> assets.add(nft_policy, observe.nft_name, 1),
+    datum: InlineDatum(
+      Observation {
+        pool_id: t_proposal,
+        last_update: at,
+        last_price: 1,
+        cumulative: 0,
+        ask_near: 0,
+        ask_far: 0,
+        bid_near: 0,
+        bid_far: 0,
+        vol_bps: 0,
+      },
+    ),
+    reference_script: None,
+  }
+}
+
+/// An update from 1_000_000 to `to`, taking `taken` lovelace of the 20 ADA
+/// treasury input; no poll.
+fn rebate_tx(to: Int, taken: Int, nft_policy: ScriptHash) -> Transaction {
+  Transaction {
+    ..placeholder,
+    inputs: [
+      Input { output_reference: t_ref(5), output: t_observation(1_000_000, nft_policy) },
+      t_treasury_input(1, assets.from_lovelace(20_000_000)),
+    ],
+    outputs: [
+      t_observation(to, nft_policy),
+      t_out(treasury_address(t_treasury), assets.from_lovelace(20_000_000 - taken)),
+    ],
+  }
+}
+
+fn rebate_runs(tx: Transaction) -> Bool {
+  treasury.spend(t_proposal, t_obs, 1_000_000, 600_000, None, Void, t_ref(1), tx)
+}
+
+test feed_rebate_accepted() {
+  rebate_runs(rebate_tx(1_600_000, 1_000_000, t_obs))
+}
+
+test feed_rebate_above_cap_rejected() {
+  !rebate_runs(rebate_tx(1_600_000, 1_000_001, t_obs))
+}
+
+test feed_rebate_too_soon_rejected() {
+  // T-5: one millisecond short of the minimum interval.
+  !rebate_runs(rebate_tx(1_599_999, 1_000_000, t_obs))
+}
+
+test feed_rebate_without_an_update_rejected() {
+  let t = rebate_tx(1_600_000, 1_000_000, t_obs)
+  !rebate_runs(Transaction { ..t, inputs: list.drop(t.inputs, 1), outputs: list.drop(t.outputs, 1) })
+}
+
+test feed_rebate_fake_observation_rejected() {
+  // A look-alike observation whose NFT is under another policy.
+  !rebate_runs(rebate_tx(1_600_000, 1_000_000, t_imposter))
+}
+
+test feed_rebate_taking_tokens_rejected() {
+  let t = rebate_tx(1_600_000, 0, t_obs)
+  let held = assets.from_lovelace(20_000_000) |> assets.add(t_tusd, "tUSD", 5)
+  !rebate_runs(
+    Transaction {
+      ..t,
+      inputs: [list.head(t.inputs) |> expect_some, t_treasury_input(1, held)],
+    },
+  )
+}
+
+fn expect_some(x: Option<a>) -> a {
+  expect Some(v) = x
+  v
+}
+
+// -------------------------------------------------- treasury ladder (T-6)
+
+const t_ladder = #"1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
+
+const t_pool = #"0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+
+fn t_bin(ix: Int, index: Int, tusd: Int) -> Input {
+  Input {
+    output_reference: t_ref(ix),
+    output: t_bin_out(index, tusd),
+  }
+}
+
+fn t_bin_out(index: Int, tusd: Int) -> Output {
+  t_out(
+    address.from_script(t_pool),
+    assets.from_lovelace(2_000_000)
+      |> assets.add(t_pool, names.beacon_name(index), 1)
+      |> assets.add(t_tusd, "tUSD", tusd),
+  )
+}
+
+fn shares(index: Int, q: Int) -> Assets {
+  assets.from_asset(t_pool, names.share_name(index), q)
+}
+
+/// The poll closes, won by the ladder; 20_000 of the treasury's 30_000 tUSD
+/// go 10_000 each into bins -1 and -2, whose shares go to the treasury.
+fn ladder_tx(into_1: Int, into_2: Int, back_tusd: Int, back_shares: Assets) -> Transaction {
+  let base = t_tx(Some(t_ladder), [])
+  Transaction {
+    ..base,
+    inputs: list.concat(base.inputs, [t_bin(7, -1, 0), t_bin(8, -2, 0)]),
+    outputs: [
+      t_bin_out(-1, into_1),
+      t_bin_out(-2, into_2),
+      t_out(
+        treasury_address(t_treasury),
+        assets.from_lovelace(50_000_000)
+          |> assets.add(t_tusd, "tUSD", back_tusd)
+          |> assets.merge(back_shares),
+      ),
+    ],
+    mint: assets.merge(base.mint, assets.merge(shares(-1, 10_000), shares(-2, 10_000))),
+  }
+}
+
+fn ladder_runs(bins: List<Int>, tx: Transaction) -> Bool {
+  treasury_ladder.withdraw(t_proposal, t_treasury, t_pool, t_tusd, "tUSD", 20_000, bins, Void, Script(t_ladder), tx)
+}
+
+fn all_shares() -> Assets {
+  assets.merge(shares(-1, 10_000), shares(-2, 10_000))
+}
+
+test ladder_accepted() {
+  ladder_runs([-1, -2], ladder_tx(10_000, 10_000, 10_000, all_shares()))
+}
+
+test ladder_into_an_unapproved_bin_rejected() {
+  // Bin -2 is not in the approved ladder: its 10_000 is not accounted for.
+  !ladder_runs([-1], ladder_tx(10_000, 10_000, 10_000, shares(-1, 10_000)))
+}
+
+test ladder_tokens_not_into_bins_rejected() {
+  // 10_000 tUSD leave the treasury but only 5_000 reach bin -2.
+  !ladder_runs([-1, -2], ladder_tx(10_000, 5_000, 10_000, all_shares()))
+}
+
+test ladder_above_amount_rejected() {
+  let t = ladder_tx(10_000, 10_001, 9_999, all_shares())
+  !ladder_runs([-1, -2], t)
+}
+
+test ladder_shares_kept_by_executor_rejected() {
+  !ladder_runs([-1, -2], ladder_tx(10_000, 10_000, 10_000, shares(-1, 10_000)))
+}
+
+test ladder_taking_ada_rejected() {
+  let t = ladder_tx(10_000, 10_000, 10_000, all_shares())
+  expect [b1, b2, back] = t.outputs
+  let short = Output { ..back, value: assets.add(back.value, "", "", -1) }
+  !ladder_runs([-1, -2], Transaction { ..t, outputs: [b1, b2, short] })
+}
+
+test ladder_when_keep_won_rejected() {
+  let t = ladder_tx(10_000, 10_000, 10_000, all_shares())
+  let r: Data = EndProposal { winner: Some(t_keep) }
+  !ladder_runs([-1, -2], Transaction { ..t, redeemers: [Pair(Spend(t_ref(0)), r)], withdrawals: [Pair(Script(t_keep), 0), Pair(Script(t_ladder), 0)] })
 }

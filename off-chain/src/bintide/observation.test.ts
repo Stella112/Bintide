@@ -35,6 +35,7 @@ const old: Observation = {
   askFar: 0n,
   bidNear: 0n,
   bidFar: 0n,
+  volBps: 40n,
 };
 
 describe("price observation reading", () => {
@@ -48,6 +49,7 @@ describe("price observation reading", () => {
       askFar: 155_000_000n,
       bidNear: 6_000_000n,
       bidFar: 10_000_000n,
+      volBps: 41n,
     });
   });
 

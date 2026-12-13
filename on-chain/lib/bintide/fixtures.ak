@@ -139,7 +139,7 @@ pub fn bin_datum(
   shares: Int,
   prev: Option<OutputReference>,
 ) -> PoolDatum {
-  Bin { index, price_num: price(index), total_shares: shares, prev_input: prev }
+  Bin { index, price_num: price(index), total_shares: shares, prev_input: prev, swept_epoch: 0 }
 }
 
 pub fn bin_output(
