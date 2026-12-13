@@ -94,6 +94,8 @@ It serves the pages and the HTTP API from one process, for the chain in `.env` a
 ## Preprod deployment
 
 <!-- deployment:start (written by `just -f off-chain/Justfile write-docs` from off-chain/deployment.json) -->
+> The table below is the deployment of an earlier commit. A redeploy of this code to preprod is in progress.
+
 
 Copied from `off-chain/deployment.json`, the output of `just -f off-chain/Justfile deploy`. Every transaction of the deployment is listed there. tUSD, tYES and the price feed are TESTNET FIXTUREs minted and signed by this project.
 
