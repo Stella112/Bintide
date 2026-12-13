@@ -182,6 +182,40 @@ fn upper_bound(tx: Transaction) -> Int {
   hi
 }
 
+/// D-49: some bin of this pool spent here (at `addr`, holding its beacon) was
+/// last swept before `epoch`.
+fn has_stale_bin(
+  inputs: List<Input>,
+  addr: Address,
+  pool_id: PolicyId,
+  epoch: Int,
+) -> Bool {
+  list.any(
+    inputs,
+    fn(i) {
+      if i.output.address == addr {
+        when i.output.datum is {
+          InlineDatum(raw) -> {
+            expect d: PoolDatum = raw
+            when d is {
+              Bin { index, swept_epoch, .. } ->
+                swept_epoch < epoch && assets.quantity_of(
+                  i.output.value,
+                  pool_id,
+                  names.beacon_name(index),
+                ) == 1
+              _ -> False
+            }
+          }
+          _ -> False
+        }
+      } else {
+        False
+      }
+    },
+  )
+}
+
 validator pool_spend(
   pool_id: PolicyId,
   swap_hash: ByteArray,
@@ -358,13 +392,14 @@ validator pool_spend(
             None -> -1
           }
         // K-8 (D-46): the sweep stamps the epoch it ran in (the lower bound
-        // cannot be later than the real time). A sweep of nothing only
-        // stamps a bin not yet swept this epoch.
+        // cannot be later than the real time). A sweep of nothing must stamp
+        // at least one bin not yet swept this epoch (D-49: it may re-stamp
+        // bins already swept, since K-3 makes it include them).
         let now_epoch = epoch_of(lower_bound(tx), epoch_origin_ms, epoch_ms)
         and {
           reward >= 0,
           now_epoch >= swept_epoch,
-          reward > 0 || now_epoch > swept_epoch,
+          reward > 0 || has_stale_bin(tx.inputs, own.output.address, pool_id, now_epoch),
           pool_datum(out) == Bin {
             index,
             price_num,
@@ -937,4 +972,21 @@ test sweep_stamping_a_later_epoch_rejected() {
   expect [o] = t.outputs
   let ahead = Output { ..o, datum: InlineDatum(stamped(fixtures.bin_datum(1, 100, Some(ref(1))), 4)) }
   !run_spend_staked(bin1(), Sweep { out_ix: 0 }, ref(1), Tx { ..t, outputs: [ahead] })
+}
+
+/// A zero sweep of bin 1 (swept in epoch 3) together with bin 2, last swept in
+/// `other`.
+fn two_bin_sweep(other: Int) -> Tx {
+  let t = zero_sweep(3)
+  let bin2 = Input { output_reference: ref(2), output: Output { ..bin_output(2, 100, 30_000_000, 0, None), address: staked_address(), datum: InlineDatum(stamped(fixtures.bin_datum(2, 100, None), other)) } }
+  Tx { ..t, inputs: [bin2, ..t.inputs] }
+}
+
+test zero_sweep_restamps_beside_a_stale_bin_accepted() {
+  // D-49: bin 2 is new (never swept), so bin 1 may be swept again with it.
+  run_spend_staked(stamped(fixtures.bin_datum(1, 100, None), 3), Sweep { out_ix: 0 }, ref(1), two_bin_sweep(0))
+}
+
+test zero_sweep_of_only_swept_bins_rejected() {
+  !run_spend_staked(stamped(fixtures.bin_datum(1, 100, None), 3), Sweep { out_ix: 0 }, ref(1), two_bin_sweep(3))
 }
