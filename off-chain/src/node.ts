@@ -116,7 +116,30 @@ export function createProvider(config: ProviderConfig): ChainProvider {
       : new YaciProvider(config.url);
   }
   // A URL (not a project id) selects Mesh's custom-endpoint mode.
-  return new BlockfrostProvider(config.url);
+  return retryReads(new BlockfrostProvider(config.url));
+}
+
+/**
+ * A public indexer drops a request now and then (and Mesh's error handling then
+ * throws in Node), so reads are tried again. Submissions are not.
+ */
+function retryReads<T extends object>(provider: T, attempts = 4): T {
+  const methods = provider as unknown as Record<string, unknown>;
+  for (const name of Object.keys(methods).concat(Object.getOwnPropertyNames(Object.getPrototypeOf(provider)))) {
+    const original = methods[name];
+    if (typeof original !== "function" || !/^(fetch|get$|evaluate)/.test(name)) continue;
+    methods[name] = async (...args: unknown[]) => {
+      for (let i = 1; ; i++) {
+        try {
+          return await (original as (...a: unknown[]) => Promise<unknown>).apply(provider, args);
+        } catch (e) {
+          if (i >= attempts) throw e;
+          await new Promise((r) => setTimeout(r, 1_000 * i));
+        }
+      }
+    };
+  }
+  return provider;
 }
 
 /**
