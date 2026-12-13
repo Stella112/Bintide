@@ -41,7 +41,7 @@ Range Cover's assets are minted by `cover(seed, params)`: `#"43"` the cover-pool
 | `treasury_payout`, `treasury_keep` (withdraw-0, publish) | proposal policy, treasury hash (and `to`, `lovelace`) | (D-42) the two options of a payout poll: pay `to` and return the rest, or spend nothing |
 | `observation` (mint, spend) | `pool_id`, `seed`, `k_near`, `k_far`, `max_window_ms` | the pool's price observation (DESIGN §11): mints its NFT once, and accepts an update only when the new datum equals the time-weighted cumulative price, the active bin's price and the depth of every bin within `k_far`, read from reference inputs inside a validity window of at most `max_window_ms` |
 
-| `cover` (mint, spend) | `seed`; `CoverParams { pool_id, observation_hash, feed_key, max_price_age_ms, max_window_ms, max_total_cover, r0, kt, ku, kw, kd, divergence_bps, depth_floor, grace_ms }` | Range Cover (DESIGN §13): the cover pool and every policy, told apart by datum; prices come from a TESTNET FIXTURE signed feed through `price_source.read` |
+| `cover` (mint, spend) | `seed`; `CoverParams` (pool, observation, feed key, price age, window, Settings instance, reserve, maximum term, divergence, depth floor, grace, sales period, vesting) | Range Cover (DESIGN §13): the cover pool and every policy, told apart by datum; prices come from a TESTNET FIXTURE signed feed through `price_source.read` |
 
 ## Datums
 
@@ -86,3 +86,11 @@ See [`docs/INVARIANTS.md`](../docs/INVARIANTS.md) (pool P-1 to P-10, swaps S-1 t
 - New validator `cover_stake`; `CoverAction` gains `SweepRewards { pool_out }` (K-6, D-45).
 - `treasury` gains parameters `observation_hash`, `rebate`, `min_interval_ms` and a no-vote feed-rebate spend (T-5, D-43); new DAO effect `treasury_ladder` (T-6, D-47).
 - Transactions: `UpdateFeed` (observation update plus rebate), `ProposeLadder`/`ExecuteLadder`, `SweepCoverRewards`; the demo deploy sets the fee to the treasury by a Settings proposal after the DAO exists.
+
+## Later changes (D-49 to D-52)
+
+- `discovery` (mint): one beacon per pair announcement, locked at its own script (D-50). Datum `Announcement { base, quote, pool_id, seed, operator, refs }`.
+- `depth_guard(observation_hash, max_window_ms)` (withdraw 0): redeemer `DepthFloor { pool_id, min_ask_near, min_bid_near, max_age_ms }`; fails the transaction below the floor (D-51).
+- `CoverParams` no longer holds the premium weights or cover limits: it names the Settings instance, and adds `reserve_bps` and `max_term_ms`. Settings' record gains `cover: CoverTerms { r0, kt, ku, kw, kd, kv, max_total_cover, max_cover_per_period }` (D-52). Buying cover references the Settings UTxO.
+- A zero-reward sweep may re-stamp swept bins beside a stale one (D-49).
+

@@ -272,3 +272,21 @@ Each design decision or ambiguity, with the options, the recommendation, and its
 - **Found:** the preprod demo run asked for an ADA deposit into a bin created after the deploy's reward sweep. The new bin has no stamp (`swept_epoch` 0), so the SDK asked for a sweep; the sweep must include every bin at or above the active bin (K-3), and a zero-reward sweep is refused for a bin already stamped in the epoch (K-8). So a bin created in the middle of an epoch cannot take ADA until the next epoch, which is 5 days on preprod and 10 minutes on the devnet. The devnet tests never saw it because its epochs are short.
 - **Not changed:** the fix is on chain (let a zero-reward sweep keep the stamp of bins already stamped, as long as some bin in it is stale, or the reward is positive), which would mean a redeploy; it is left for after the submission. Deposits into bins that the epoch's sweep already stamped, and one-sided deposits of the quote asset, are not affected.
 - **Demo:** the preprod demo's limit order uses the lowest bin above the price that this epoch's sweep already stamped.
+
+**Fixed the same day.** A zero-reward sweep is now accepted when some bin it spends from the pool was last swept before the current epoch, so it may re-stamp the others beside it (`has_stale_bin`; tests `zero_sweep_restamps_beside_a_stale_bin_accepted`, `zero_sweep_of_only_swept_bins_rejected`). K-8 is updated.
+
+## D-50 Discovery by pair beacon (13 Dec 2026)
+
+- **Decision:** a new script, `discovery`, mints one beacon per announcement, named `blake2b_256(serialise((base, quote)))` and locked at that script for ever. Its datum names the pool id, seed, stake operator and reference scripts. The SDK finds a pair's pools by asking who holds that token, re-derives each pool from the seed and the Settings instance it trusts, and keeps it only if the pool NFT sits at the derived address with that pair.
+- **Limit:** anyone may announce, so the chain check is the SDK's, not the minting policy's. The Settings instance and the epoch clock are still configuration. `off-chain/pools.json` remains the source for cover and observation.
+
+## D-51 Depth floor enforced on chain (13 Dec 2026)
+
+- **Decision:** a withdraw-zero script, `depth_guard`, refuses the whole transaction unless the pool's price observation is recent and shows at least the depth asked for within 1% on each side named. A checkout on a pool with a registered guard carries it, with the floor the quote was checked against.
+- **Limit:** it protects the payer who includes it; the pool's swap validator does not require it.
+
+## D-52 Cover terms in Settings, reserve, monthly term (13 Dec 2026)
+
+- **Decision:** the premium weights and the two cover limits moved from the cover script's parameters into the contracts library's Settings record, so changes are delayed like the fee. A share of capital (10% in the demo) is held back: it backs no cover and cannot be withdrawn past the liabilities. A policy runs at most 30 days, one premium each, and every payout streams to its owner over 30 days (below the minimum ADA of a vesting output, the settler tops it up). The preprod Settings delay is 10 minutes.
+- **Why:** the project description asks for delayed premium and limit changes, held-back reserves, monthly premiums and 30-day streaming.
+
