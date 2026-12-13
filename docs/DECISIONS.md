@@ -301,3 +301,8 @@ Each design decision or ambiguity, with the options, the recommendation, and its
 - **Not run on chain:** the project's Pyth key was refused ADA/USD on 13 Dec 2026 (`403 Not entitled: feed 16`), so this path is covered by unit tests over a hand-made payload only. No live signed update has been parsed. The deploy script uses Pyth only if the key returns an ADA/USD price at deploy time.
 - **Limits:** only for a pool whose base asset is ADA. A real dollar token would need its own feed.
 
+## D-55: hosted app, MCP endpoint, Markets and Vesting screens
+
+- **Date:** 13 Dec 2026, asked for by the team.
+- **Decision:** the app and API are hosted on Vercel as one function, holding only a Demeter preprod key. `POST /mcp` exposes the route table as MCP tools (stateless, `@modelcontextprotocol/sdk`): nothing signs or submits. The dashboard gets a Markets screen (odds and trades of the YES TESTNET FIXTURE; no outcome resolution) and a Vesting screen over the existing token-lock and claim routes. No contract changed.
+

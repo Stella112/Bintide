@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 
 import { type BinTide } from "../bintide/sdk.js";
 import { EventHub } from "./events.js";
+import { handleMcp } from "./mcp.js";
 import { openapi } from "./openapi.js";
 import { BadRequest, match, toJson } from "./routes.js";
 
@@ -66,6 +67,10 @@ export function createApiServer(sdk: BinTide, options: { webDir?: string | null;
       if (req.method === "OPTIONS") return send(204, {});
       const url = new URL(req.url ?? "/", "http://localhost");
       if (req.method === "GET" && url.pathname === "/openapi.json") return send(200, openapi());
+      if (url.pathname === "/mcp") {
+        if (req.method !== "POST") return send(405, { error: "MCP clients send POST to /mcp" });
+        return await handleMcp(sdk, events, redact, req, res);
+      }
       const file = WEB_FILES[url.pathname];
       if (req.method === "GET" && file && webDir) {
         // Only these fixed files: no path from the request reaches the file system.

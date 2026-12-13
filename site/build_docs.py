@@ -149,6 +149,10 @@ const built = await sdk.buildSwap(quote, userAddress);  // unsigned</pre>
 </table>
 <p>Working examples in the repository, each using only the public SDK: a prediction market, a lender, a token launch and a treasury client, in <a href="https://github.com/Stella112/Bintide/tree/master/off-chain/demo-client"><code>off-chain/demo-client</code></a>.</p>
 
+<h2 id="agents">AI agents (MCP)</h2>
+<p>The API is also a <a href="https://modelcontextprotocol.io">Model Context Protocol</a> server, so an agent that speaks MCP over HTTP can use it. The address is <code>https://bintide-app.vercel.app/mcp</code>, or <code>http://localhost:8787/mcp</code> when you run it yourself. There is one tool per API operation, such as <code>get_pools</code>, <code>get_quote</code> and <code>post_build_swap</code>.</p>
+<p>Add it in your agent's MCP settings as a remote (HTTP) server with that address. Build tools return <strong>unsigned</strong> transactions: the agent cannot sign or move funds, and there is no submit, webhook or live-event tool.</p>
+
 <h2 id="onchain">From your own contract</h2>
 <p>An Aiken contract can require that a transaction really traded or paid, using <code>bintide/interface</code>:</p>
 <pre>expect interface.swapped_at_least(tx, pool_id, swap_hash, token_policy, token_name, 4_200_000_000)
@@ -181,7 +185,7 @@ th,td{border:1px solid var(--line);padding:7px 10px;text-align:left;vertical-ali
 .m.post{background:var(--clay)}.m.delete{background:#8a2d12}.ret{font-size:14px;color:var(--soft)}
 """
 
-nav = "".join(f'<a href="#{i}">{t}</a>' for i, t in [("words", "Words used here"), ("run", "Run it"), ("units", "Amounts and errors"), ("flow", "Your first swap"), ("sdk", "TypeScript SDK"), ("onchain", "From your contract"), ("reference", "HTTP reference")])
+nav = "".join(f'<a href="#{i}">{t}</a>' for i, t in [("words", "Words used here"), ("run", "Run it"), ("units", "Amounts and errors"), ("flow", "Your first swap"), ("sdk", "TypeScript SDK"), ("agents", "AI agents (MCP)"), ("onchain", "From your contract"), ("reference", "HTTP reference")])
 
 page = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">

@@ -142,6 +142,7 @@ async function loadPrice() {
   const p = await api(`/price/${state.pool.pairKey}`);
   const unit = `${quoteL()} per ${baseL()}`;
   $("#p-active").textContent = fmtPrice(p.activePrice);
+  showMarket(p.activePrice);
   $("#p-active-sub").textContent = `${unit} · bin ${p.activeIndex}`;
   if (p.observation) {
     const o = p.observation;
@@ -190,6 +191,7 @@ async function loadUnlocks() {
 
 async function loadDepth() {
   loadUnlocks().catch(fail);
+  loadVesting().catch(fail);
   const d = await api(`/depth/${state.pool.pairKey}`);
   const bins = d.bins;
   const val = (b) => Number(BigInt(b.base)) + Number((BigInt(b.quote) * SCALE) / BigInt(b.price)); // in base units
@@ -215,7 +217,9 @@ function fillChoices() {
   $("#earn-token").innerHTML = `<option value="base">${b}</option><option value="quote">${q}</option>`;
   $("#limit-side").innerHTML = `<option value="sell">sell ${b} at a higher price</option><option value="buy">buy ${b} at a lower price</option>`;
   $("#limit-price-label").firstChild.textContent = `Price (${quoteL()} for 1 ${baseL()}) `;
-  for (const id of ["#swap-quote", "#deposit-quote", "#limit-quote", "#bin-quote", "#cover-quote"]) $(id).innerHTML = "";
+  for (const id of ["#swap-quote", "#deposit-quote", "#limit-quote", "#bin-quote", "#cover-quote", "#market-quote"]) $(id).innerHTML = "";
+  $("#market-odds").textContent = "–";
+  $("#market-sub").textContent = state.pool.pair.base.policy === "" ? "Choose the tYES pool above to see the market." : "";
 }
 
 /** Run `render` on submit, with errors shown in the status line. */
@@ -266,17 +270,19 @@ function priceImpact(q) {
 
 let quoteTimer = null;
 
-async function showSwap(req, notice = "") {
+async function showSwap(req, notice = "", box = "#swap-quote") {
+  // One preview at a time: its ids are shared by the swap and market screens.
+  for (const other of ["#swap-quote", "#market-quote"]) if (other !== box) $(other).innerHTML = "";
   const q = await api("/quote?" + new URLSearchParams({ kind: "swap", ...req }));
   const inL = req.side === "buy" ? quoteL() : baseL();
   const outL = req.side === "buy" ? baseL() : quoteL();
   clearInterval(quoteTimer);
   if (!q.fillable) {
-    $("#swap-quote").innerHTML = `<p class="error">This swap cannot be filled: ${esc(q.failure)}</p>`;
+    $(box).innerHTML = `<p class="error">This swap cannot be filled: ${esc(q.failure)}</p>`;
     return;
   }
   const total = BigInt(q.amountIn) + BigInt(q.protocolFee ?? 0);
-  $("#swap-quote").innerHTML = `${notice ? `<p class="notice">${esc(notice)}</p>` : ""}
+  $(box).innerHTML = `${notice ? `<p class="notice">${esc(notice)}</p>` : ""}
     <div class="summary">
       <div><span>You pay</span><strong>${fmt(total)} ${esc(inL)}</strong></div>
       <div><span>You receive (estimated)</span><strong>${fmt(q.amountOut)} ${esc(outL)}</strong></div>
@@ -314,15 +320,15 @@ async function showSwap(req, notice = "") {
   go.onclick = async () => {
     go.disabled = true;
     try {
-      if (expired) return await showSwap(req, "That quote was out of date, so here is a new one. Check it, then sign.");
+      if (expired) return await showSwap(req, "That quote was out of date, so here is a new one. Check it, then sign.", box);
       needWallet();
       // Re-quote first: if the bins changed, show the new numbers instead of signing old ones.
       const now = await api("/quote?" + new URLSearchParams({ kind: "swap", ...req }));
       if (now.amountOut !== q.amountOut || now.amountIn !== q.amountIn)
-        return await showSwap(req, "The pool changed since your preview, so we refreshed the quote. Check the new amounts, then sign.");
+        return await showSwap(req, "The pool changed since your preview, so we refreshed the quote. Check the new amounts, then sign.", box);
       await signAndSubmit(await api("/build/swap", { ...req, address: state.address }), "swap", `You are swapping ${fmt(total)} ${inL} for about ${fmt(q.amountOut)} ${outL}.`);
       clearInterval(quoteTimer);
-      $("#swap-quote").innerHTML = "";
+      $(box).innerHTML = "";
     } catch (e) {
       fail(e);
     } finally {
@@ -343,6 +349,64 @@ async function compareFlat(req) {
   const box = $("#swap-compare");
   if (box) box.innerHTML = `<p class="note">For comparison (a model): a pool spread across every price, with the same value and fee, would give ${fmt(c.flat.amountOut)} ${esc(outL)} against ${fmt(c.bintide.amountOut)} ${esc(outL)} here.</p>`;
 }
+
+// ------------------------------------------------------ markets and vesting
+
+onSubmit("#market-form", (f) =>
+  showSwap({ pair: state.pool.pairKey, side: f.get("side"), exact: "in", amount: toUnits(f.get("amount")).toString() }, "", "#market-quote"),
+);
+
+/** Markets and Vesting work on a pool whose base is a token, not ADA. */
+function useTokenPool(tab) {
+  const i = state.pools.findIndex((p) => p.pair.base.policy !== "");
+  if (i < 0 || (tab !== "markets" && tab !== "vesting") || state.pool.pair.base.policy !== "") return;
+  $("#pool").value = String(i);
+  selectPool(i);
+}
+
+function showMarket(price) {
+  if (state.pool.pair.base.policy === "") return;
+  $("#market-odds").textContent = `${(Number(BigInt(price) / 1_000_000n) / 10_000).toFixed(1)}% YES`;
+  $("#market-sub").textContent = `1 ${baseL()} costs ${fmtPrice(price)} ${quoteL()} in this pool`;
+}
+
+async function loadVesting() {
+  const table = $("#vesting-table tbody");
+  if (state.pool.pair.base.policy === "") {
+    $("#vesting-hint").textContent = "Choose a token pool above: ADA cannot be locked here.";
+    $("#vesting-totals").innerHTML = table.innerHTML = "";
+    return;
+  }
+  $("#vesting-hint").textContent = `Locking ${baseL()}, the token of the ${state.pool.name} pool.`;
+  const u = await api(`/unlocks/${state.pool.pairKey}`);
+  const unit = esc(baseL());
+  $("#vesting-totals").innerHTML = `<dt>Still locked</dt><dd>${fmt(u.stillLocked)} ${unit}</dd><dt>Claimable now</dt><dd>${fmt(u.claimable)} ${unit}</dd><dt>Unlocking in 30 days</dt><dd>${fmt(u.unlocksIn30d)} ${unit}</dd>`;
+  table.innerHTML = u.schedules.length
+    ? u.schedules
+        .map((x, i) => `<tr><td>${fmt(x.stillLocked)} ${unit}</td><td>${fmt(x.claimable)}</td><td>${new Date(x.endTime).toLocaleDateString()}</td><td>${BigInt(x.claimable) > 0n ? `<button class="secondary" data-claim="${i}">Claim</button>` : ""}</td></tr>`)
+        .join("")
+    : '<tr><td colspan="4" class="muted">No schedules yet.</td></tr>';
+  table.querySelectorAll("[data-claim]").forEach((b) => {
+    b.onclick = async () => {
+      try {
+        needWallet();
+        const { utxo } = u.schedules[Number(b.dataset.claim)];
+        const built = await api("/build/token-claim", { pair: state.pool.pairKey, txHash: utxo.txHash, outputIndex: String(utxo.outputIndex), address: state.address });
+        await signAndSubmit(built, "claim", "Only the schedule's beneficiary can claim it.");
+      } catch (e) {
+        fail(e);
+      }
+    };
+  });
+}
+
+onSubmit("#lock-form", async (f) => {
+  needWallet();
+  if (state.pool.pair.base.policy === "") throw new Error("choose a token pool above: ADA cannot be locked here");
+  const amount = toUnits(f.get("amount"));
+  const built = await api("/build/token-lock", { pair: state.pool.pairKey, amount: amount.toString(), days: f.get("days"), address: state.address });
+  await signAndSubmit(built, "token lock", `You are locking ${fmt(amount)} ${baseL()}.`);
+});
 
 // ------------------------------------------------------ provide liquidity
 
@@ -721,6 +785,7 @@ document.querySelectorAll("nav button").forEach((b) =>
   b.addEventListener("click", () => {
     document.querySelectorAll("nav button").forEach((x) => x.classList.toggle("active", x === b));
     document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.id === "tab-" + b.dataset.tab));
+    if (state.pool) useTokenPool(b.dataset.tab);
   }),
 );
 $("#pool").addEventListener("change", (e) => selectPool(Number(e.target.value)));

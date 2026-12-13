@@ -117,3 +117,21 @@ main h2:first-child { margin-top: 0; }
   .side nav .group { display: none; }
   .side-links { flex-direction: row; gap: 14px; }
 }
+
+/* The overview site's look: cream paper, Fraunces headings, clay pill buttons, soft cards. */
+body { font-family: "Work Sans", system-ui, sans-serif; }
+h2 { font-family: Fraunces, Georgia, serif; font-size: 28px; font-weight: 700; }
+.big { font-family: Fraunces, Georgia, serif; font-size: 26px; }
+select, input { border-radius: 10px; }
+button { border-radius: 14px; font-weight: 700; padding: 9px 16px; background: var(--ask); border-color: var(--ask); }
+button.secondary { background: #fff; color: var(--ink); border-color: var(--line); }
+.card, .form, .kv, .summary div, .depth, table { border-radius: 18px; }
+.card, .form { padding: 18px; box-shadow: 0 10px 30px rgba(20, 38, 31, .06); }
+header { background: var(--bg); }
+.side { background: var(--panel); color: var(--ink); border-right: 1px solid var(--line); }
+.side h1 { font-weight: 800; letter-spacing: 1px; font-size: 20px; }
+.side .tag, .side nav .group { color: var(--muted); }
+.side nav button { background: transparent; color: var(--ink); border-radius: 12px; font-weight: 600; }
+.side nav button.active { background: var(--ink); color: #fff; }
+.side-links a { color: var(--accent); font-weight: 700; }
+@media (max-width: 760px) { .side { border-right: 0; border-bottom: 1px solid var(--line); } }

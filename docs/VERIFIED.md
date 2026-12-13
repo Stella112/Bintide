@@ -168,3 +168,7 @@ Primary build environment: a Docker container (`ubuntu:24.04`, `--init`, 3 GB me
 | The project's key is refused ADA/USD: `403 Not entitled: feed 16` | the REST call above | 13 Dec 2026 |
 | Whether Pyth's withdraw script credential is registered (needed for the withdrawal) | not checked | **UNVERIFIED** |
 
+## MCP SDK (13 Dec 2026)
+
+- `@modelcontextprotocol/sdk` 1.32.2 (installed package): the API's MCP endpoint. `Server.setRequestHandler` in `dist/esm/server/index.d.ts`; stateless `StreamableHTTPServerTransport` (`sessionIdGenerator: undefined`) in `dist/esm/server/streamableHttp.d.ts`; `enableJsonResponse` in `webStandardStreamableHttp.d.ts`. Checked by `off-chain/src/api/mcp.test.ts` with the SDK's own client.
+

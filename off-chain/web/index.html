@@ -4,21 +4,25 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>BinTide Dashboard</title>
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600..700&family=Work+Sans:wght@400..800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <aside class="side">
     <div class="brand">
-      <h1>BinTide</h1>
+      <h1>BINTIDE</h1>
       <span class="tag">Dashboard &middot; testnet</span>
     </div>
     <nav>
       <span class="group">Trade</span>
       <button data-tab="swap" class="active">Swap</button>
+      <button data-tab="markets">Markets</button>
       <button data-tab="checkout">Checkout</button>
       <span class="group">Earn</span>
       <button data-tab="deposit">Provide liquidity</button>
       <button data-tab="position">My position</button>
+      <button data-tab="vesting">Vesting</button>
       <span class="group">Data</span>
       <button data-tab="pool">Pool details</button>
       <button data-tab="solvency">Cover pool</button>
@@ -109,6 +113,42 @@
         </form>
         <div id="swap-quote" class="quote"></div>
       </div>
+    </section>
+
+    <!-- Markets: a YES token priced between 0 and 1 reads as a probability -->
+    <section id="tab-markets" class="tab">
+      <div class="narrow">
+        <h2>Markets <span class="badge">TESTNET FIXTURE</span></h2>
+        <div class="card">
+          <h3>Demo question: will the demo market resolve YES?</h3>
+          <div class="big" id="market-odds">&ndash;</div>
+          <div class="muted" id="market-sub"></div>
+        </div>
+        <p class="note">You can trade YES tokens here: their price reads as a probability. This screen does not decide the outcome or pay winners. It shows a market that a prediction app can plug into.</p>
+        <form id="market-form" class="form stack">
+          <label>I want to <select name="side"><option value="buy">buy YES with tUSD</option><option value="sell">sell YES for tUSD</option></select></label>
+          <label>Amount I pay <input name="amount" required inputmode="decimal" placeholder="1"></label>
+          <button type="submit">Preview trade</button>
+        </form>
+        <div id="market-quote" class="quote"></div>
+      </div>
+    </section>
+
+    <!-- Vesting: the library's schedules for the pool's base token -->
+    <section id="tab-vesting" class="tab">
+      <h2>Vesting</h2>
+      <p class="note">Lock tokens so they unlock little by little. Anyone can see the schedule. Vesting shows when tokens become transferable; it does not stop anyone selling and promises no price.</p>
+      <p class="note" id="vesting-hint"></p>
+      <div class="narrow">
+        <form id="lock-form" class="form stack">
+          <label>Amount to lock <input name="amount" required inputmode="decimal" placeholder="5"></label>
+          <label>Unlocks evenly over (days) <input name="days" required inputmode="numeric" placeholder="30"></label>
+          <button type="submit">Lock tokens</button>
+        </form>
+      </div>
+      <h2>Schedules</h2>
+      <dl id="vesting-totals" class="kv"></dl>
+      <table id="vesting-table"><thead><tr><th>Still locked</th><th>Claimable now</th><th>Ends</th><th></th></tr></thead><tbody></tbody></table>
     </section>
 
     <!-- Provide liquidity -->

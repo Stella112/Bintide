@@ -25,7 +25,7 @@ th,td{border:1px solid var(--line);padding:7px 10px;text-align:left;vertical-ali
 .m.post{background:var(--clay)}.m.delete{background:#8a2d12}.ret{font-size:14px;color:var(--soft)}
 </style></head><body>
 <header><b>BINTIDE</b><span>Developer docs</span><span class="sp"></span><a href="/">Overview</a><a href="https://github.com/Stella112/Bintide">GitHub</a></header>
-<div class="wrap"><aside><a href="#words">Words used here</a><a href="#run">Run it</a><a href="#units">Amounts and errors</a><a href="#flow">Your first swap</a><a href="#sdk">TypeScript SDK</a><a href="#onchain">From your contract</a><a href="#reference">HTTP reference</a><a class="sub" href="#read-the-market">Read the market</a><a class="sub" href="#trade-and-provide-liquidity">Trade and provide liquidity</a><a class="sub" href="#positions">Positions</a><a class="sub" href="#range-cover">Range Cover</a><a class="sub" href="#checkout">Checkout</a><a class="sub" href="#token-unlocks">Token unlocks</a><a class="sub" href="#submit-and-follow">Submit and follow</a></aside><main>
+<div class="wrap"><aside><a href="#words">Words used here</a><a href="#run">Run it</a><a href="#units">Amounts and errors</a><a href="#flow">Your first swap</a><a href="#sdk">TypeScript SDK</a><a href="#agents">AI agents (MCP)</a><a href="#onchain">From your contract</a><a href="#reference">HTTP reference</a><a class="sub" href="#read-the-market">Read the market</a><a class="sub" href="#trade-and-provide-liquidity">Trade and provide liquidity</a><a class="sub" href="#positions">Positions</a><a class="sub" href="#range-cover">Range Cover</a><a class="sub" href="#checkout">Checkout</a><a class="sub" href="#token-unlocks">Token unlocks</a><a class="sub" href="#submit-and-follow">Submit and follow</a></aside><main>
 <h1>Developer documentation</h1>
 <p class="lede">Add BinTide swaps, liquidity and cover to your own app. There are two ways in: an HTTP API for any language, and a TypeScript SDK.</p>
 <p class="warnbox">Test network only (Cardano preprod). Nothing is audited. Test tokens and the price feed are <strong>TESTNET FIXTURE</strong>s. BinTide is not hosted for you: you run the API yourself.</p>
@@ -109,6 +109,10 @@ const built = await sdk.buildSwap(quote, userAddress);  // unsigned</pre>
 <tr><td>Take a payment</td><td><code>quoteCheckout(pair, "quote", amount)</code>, <code>buildCheckout(quote, payer, recipient)</code></td></tr>
 </table>
 <p>Working examples in the repository, each using only the public SDK: a prediction market, a lender, a token launch and a treasury client, in <a href="https://github.com/Stella112/Bintide/tree/master/off-chain/demo-client"><code>off-chain/demo-client</code></a>.</p>
+
+<h2 id="agents">AI agents (MCP)</h2>
+<p>The API is also a <a href="https://modelcontextprotocol.io">Model Context Protocol</a> server, so an agent that speaks MCP over HTTP can use it. The address is <code>https://bintide-app.vercel.app/mcp</code>, or <code>http://localhost:8787/mcp</code> when you run it yourself. There is one tool per API operation, such as <code>get_pools</code>, <code>get_quote</code> and <code>post_build_swap</code>.</p>
+<p>Add it in your agent's MCP settings as a remote (HTTP) server with that address. Build tools return <strong>unsigned</strong> transactions: the agent cannot sign or move funds, and there is no submit, webhook or live-event tool.</p>
 
 <h2 id="onchain">From your own contract</h2>
 <p>An Aiken contract can require that a transaction really traded or paid, using <code>bintide/interface</code>:</p>
