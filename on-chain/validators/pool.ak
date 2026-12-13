@@ -13,6 +13,7 @@
 
 use aiken/collection/dict
 use aiken/collection/list
+use aiken/fuzz
 use aiken/collection/pairs
 use aiken/interval.{Finite, IntervalBound}
 use cardano/address.{Address, Inline, Script}
@@ -989,4 +990,49 @@ test zero_sweep_restamps_beside_a_stale_bin_accepted() {
 
 test zero_sweep_of_only_swept_bins_rejected() {
   !run_spend_staked(stamped(fixtures.bin_datum(1, 100, None), 3), Sweep { out_ix: 0 }, ref(1), two_bin_sweep(3))
+}
+
+// Property: a deposit never costs the holders already in the bin. Whatever the
+// bin holds and whatever is added, the validator accepts the floor of the
+// proportional shares, refuses one share more, and the value behind each share
+// does not fall.
+
+fn deposit_case() -> Fuzzer<(Int, Int, Int, Int, Int)> {
+  fuzz.tuple5(
+    fuzz.int_between(1_001, 1_000_000_000_000),
+    fuzz.int_between(1, 1_000_000_000_000),
+    fuzz.int_between(0, 1_000_000_000_000),
+    fuzz.int_between(0, 1_000_000_000_000),
+    fuzz.int_between(0, 1_000_000_000_000),
+  )
+}
+
+test deposit_never_lowers_share_value(c via deposit_case()) {
+  let (total, x0, y0, dx, dy) = c
+  let p = fixtures.price(0)
+  let v0 = x0 * p + y0 * 1_000_000_000_000
+  let dv = dx * p + dy * 1_000_000_000_000
+  let fair = total * dv / v0
+  let run =
+    fn(minted) {
+      let t =
+        fixtures.tx(
+          [bin_input(1, 0, total, x0, y0), user_input(5)],
+          refs(False, Some(pool_input(0, 0, bins_with([0])))),
+          [bin_output(0, total + minted, x0 + dx, y0 + dy, Some(ref(1)))],
+          shares(0, minted),
+        )
+      run_spend(fixtures.bin_datum(0, total, None), Deposit { out_ix: 0 }, ref(1), t)
+    }
+  fuzz.label_when(fair > 0, @"mints", @"too small")
+  if fair > 0 {
+    let value_per_share_kept = ( v0 + dv ) * total >= v0 * ( total + fair )
+    and {
+      value_per_share_kept,
+      run(fair),
+      !run(fair + 1),
+    }
+  } else {
+    !run(0)
+  }
 }

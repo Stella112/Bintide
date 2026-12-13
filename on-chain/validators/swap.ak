@@ -779,3 +779,68 @@ test protocol_fee_sell_side_short_rejected() fail {
 test protocol_fee_zero_rate_needs_nothing() {
   run_swap(buy([1, 2]), with_fee(buy_ok(), 0, []))
 }
+
+// Value in the bin is conserved across any sequence of swaps: whatever the
+// order and size of trades, the bin's value at its price never falls, and it
+// holds exactly what it started with plus what was paid in, less what was
+// paid out.
+
+fn trades() -> Fuzzer<List<(Bool, Int, Int)>> {
+  fuzz.list_between(
+    fuzz.tuple3(fuzz.bool(), fuzz.int_between(0, 100), fuzz.int_between(0, 1_000)),
+    1,
+    8,
+  )
+}
+
+fn replay(index: Int, x: Int, y: Int, rest: List<(Bool, Int, Int)>) -> Bool {
+  when rest is {
+    [] -> True
+    [(buy, percent, extra), ..more] -> {
+      let held =
+        if buy {
+          x
+        } else {
+          y
+        }
+      let d_out = held * percent / 100
+      let d_in =
+        min_payment(SwapCase { buy, index, reserve: held, d_out, d_in: 0 }) + extra
+      let (x1, y1) =
+        if buy {
+          (x - d_out, y + d_in)
+        } else {
+          (x + d_in, y - d_out)
+        }
+      let direction =
+        if buy {
+          BuyBase
+        } else {
+          SellBase
+        }
+      let p = fixtures.price(index)
+      expect
+        check_bin(
+          fixtures.config(),
+          direction,
+          index,
+          bin_input(1, index, 100, x, y),
+          bin_output(index, 100, x1, y1, Some(ref(1))),
+          fixtures.pool_id,
+        )
+      expect bin_value_at(p, x1, y1) >= bin_value_at(p, x, y)
+      replay(index, x1, y1, more)
+    }
+  }
+}
+
+test bin_value_is_conserved_across_any_sequence_of_swaps(
+  c via fuzz.tuple3(
+    fuzz.int_between(-200, 200),
+    fuzz.int_between(0, 1_000_000_000_000),
+    trades(),
+  ),
+) {
+  let (index, start, steps) = c
+  replay(index, start, start, steps)
+}
