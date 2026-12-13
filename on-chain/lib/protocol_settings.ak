@@ -35,6 +35,22 @@ pub type Params {
   /// Who receives the protocol fee (the treasury): outputs whose payment
   /// credential is this.
   fee_to: Credential,
+  /// Range Cover's premium weights and cover limits, delayed like the rest.
+  cover: CoverTerms,
+}
+
+/// The premium formula's weights (DESIGN §13) and the cover limits.
+pub type CoverTerms {
+  r0: Int,
+  kt: Int,
+  ku: Int,
+  kw: Int,
+  kd: Int,
+  kv: Int,
+  /// The most cover that may be active at once, in lovelace.
+  max_total_cover: Int,
+  /// Per-term cap (V-12): the most cover sold in one `period_ms`.
+  max_cover_per_period: Int,
 }
 
 /// The protocol fee can never exceed 1% of a swap's input, whatever Settings

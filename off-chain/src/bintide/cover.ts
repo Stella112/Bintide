@@ -40,8 +40,8 @@ import {
 } from "@meshsdk/core";
 
 import { vestingDatumToData, vestingScript } from "@contracts-library/meshjs";
-import { chainTime } from "../settings.js";
-import { findValidator, LANGUAGE_VERSION } from "../contract.js";
+import { chainTime, decodeSettings, type CoverTerms } from "../settings.js";
+import { findSettingsUtxo, findValidator, LANGUAGE_VERSION } from "../contract.js";
 import { bundledBlueprint } from "../blueprint.generated.js";
 import { PRICE_SCALE, shareName, withdrawAmounts } from "./math.js";
 import { BinTideObservation, OBSERVATION_NFT_NAME, type Observation } from "./observation.js";
@@ -69,20 +69,15 @@ export type CoverParams = {
   feedKey: string;
   maxPriceAgeMs: bigint;
   maxWindowMs: bigint;
-  maxTotalCover: bigint;
-  r0: bigint;
-  kt: bigint;
-  ku: bigint;
-  kw: bigint;
-  kd: bigint;
-  /** D-44: premium weight of the observation's measured volatility. */
-  kv: bigint;
   divergenceBps: bigint;
   depthFloor: bigint;
   graceMs: bigint;
-  /** Per-term cap: at most `maxCoverPerPeriod` sold in each `periodMs` (0: none). */
+  /** Per-term cap: at most Settings' `maxCoverPerPeriod` sold in each `periodMs` (0: none). */
   periodMs: bigint;
-  maxCoverPerPeriod: bigint;
+  /** The share of capital held back: it backs no cover and cannot be withdrawn past the liabilities. */
+  reserveBps: bigint;
+  /** The longest a policy may run. */
+  maxTermMs: bigint;
   /** Streamed payouts (D-38): a payout of at least `vestMin` vests over `vestMs` (0: paid directly). */
   vestMs: bigint;
   vestMin: bigint;
@@ -106,20 +101,15 @@ export const VESTING_HASH: string = resolveScriptHash(vestingScript().code, vest
 export const DEMO_COVER = {
   maxPriceAgeMs: 600_000n,
   maxWindowMs: 300_000n,
-  maxTotalCover: 1_000_000_000n,
-  r0: 100n,
-  kt: 5n,
-  ku: 1n,
-  kw: 2n,
-  kd: 1n,
-  kv: 10n,
   divergenceBps: 500n,
   depthFloor: 10_000_000n,
   graceMs: 3_600_000n,
   periodMs: 7n * 86_400_000n,
-  maxCoverPerPeriod: 500_000_000n,
-  vestMs: 7n * 86_400_000n,
-  vestMin: 100_000_000n,
+  reserveBps: 1_000n,
+  maxTermMs: 30n * 86_400_000n,
+  // Every payout streams to its owner over 30 days.
+  vestMs: 30n * 86_400_000n,
+  vestMin: 1n,
 } as const;
 
 // ------------------------------------------------------------------ math
@@ -206,7 +196,7 @@ export function feedAddress(feedKeyHex: string, networkId: 0 | 1 = 0): string {
 // ----------------------------------------------------------------- script
 
 /** The cover script: one validator for the cover pool and every policy. Pure. */
-export function coverScript(seed: OutRef, p: CoverParams): { code: string; hash: string } {
+export function coverScript(seed: OutRef, p: CoverParams, settings: { policyId: string; tokenName: string }): { code: string; hash: string } {
   if (bundledBlueprint === null) throw new Error("No blueprint bundled: run the on-chain build, then the off-chain build.");
   const code = applyParamsToScript(
     findValidator(bundledBlueprint, "cover.mint"),
@@ -218,18 +208,14 @@ export function coverScript(seed: OutRef, p: CoverParams): { code: string; hash:
         byteString(p.feedKey),
         integer(p.maxPriceAgeMs),
         integer(p.maxWindowMs),
-        integer(p.maxTotalCover),
-        integer(p.r0),
-        integer(p.kt),
-        integer(p.ku),
-        integer(p.kw),
-        integer(p.kd),
-        integer(p.kv),
+        byteString(settings.policyId),
+        byteString(settings.tokenName),
+        integer(p.reserveBps),
+        integer(p.maxTermMs),
         integer(p.divergenceBps),
         integer(p.depthFloor),
         integer(p.graceMs),
         integer(p.periodMs),
-        integer(p.maxCoverPerPeriod),
         byteString(p.vestingHash ?? VESTING_HASH),
         integer(p.vestMs),
         integer(p.vestMin),
@@ -415,7 +401,7 @@ export class BinTideCover {
     readonly seed: OutRef,
     readonly params: CoverParams,
   ) {
-    this.script = coverScript(seed, params);
+    this.script = coverScript(seed, params, pool.settingsRef);
     this.builder = new TxBuilder({ network: input.network, provider: input.provider });
     this.stakeScript = params.stakeOperator ? coverStakeScript(this.script.hash, params.stakeOperator) : undefined;
     const plain = this.builder.scriptAddress({ code: this.script.code, version: LANGUAGE_VERSION });
@@ -460,19 +446,35 @@ export class BinTideCover {
     return { utxo, datum: { totalShares: d.totalShares, reserved: d.reserved, period: d.period, sold: d.sold }, capital: amountOf(utxo, "lovelace") - COVER_POOL_RENT };
   }
 
+  /** The Settings UTxO and the cover terms it holds now. */
+  private async terms(): Promise<{ utxo: UTxO; terms: CoverTerms }> {
+    const utxo = await findSettingsUtxo(this.input.provider, this.pool.settingsRef);
+    if (!utxo) throw new Error("Settings UTxO not found");
+    return { utxo, terms: decodeSettings(utxo.output.plutusData!).state.cover };
+  }
+
+  /** The capital that may back cover: all but the held-back share. */
+  private backing(capital: bigint): bigint {
+    return (capital * (BPS - this.params.reserveBps)) / BPS;
+  }
+
   async poolView(): Promise<CoverPoolView> {
-    const [{ datum, capital }, now] = await Promise.all([this.fetchPool(), chainTime(this.input.provider)]);
-    const free = capital - datum.reserved;
+    const [{ datum, capital }, now, { terms }] = await Promise.all([this.fetchPool(), chainTime(this.input.provider), this.terms()]);
+    const backed = this.backing(capital) - datum.reserved;
+    const free = backed > 0n ? backed : 0n;
+    // Withdrawing w needs backing(capital - w) >= reserved.
+    const left = BPS - this.params.reserveBps;
+    const keep = (datum.reserved * BPS + left - 1n) / left;
     return {
       capital,
       reserved: datum.reserved,
-      available: free > 0n ? free : 0n,
+      available: free,
       utilisationBps: capital > 0n ? (datum.reserved * BPS) / capital : 0n,
       totalShares: datum.totalShares,
-      maxTotalCover: this.params.maxTotalCover,
-      withdrawable: free > 0n ? free : 0n,
-      periodLeft: this.periodLeft(datum, now),
-      maxCoverPerPeriod: this.params.maxCoverPerPeriod,
+      maxTotalCover: terms.maxTotalCover,
+      withdrawable: capital > keep ? capital - keep : 0n,
+      periodLeft: this.periodLeft(datum, now, terms),
+      maxCoverPerPeriod: terms.maxCoverPerPeriod,
       periodMs: this.params.periodMs,
       vestMs: this.params.vestMs,
       vestMin: this.params.vestMin,
@@ -530,7 +532,7 @@ export class BinTideCover {
     const from = args.now ?? (await chainTime(this.input.provider));
     const until = from + Number(this.params.maxWindowMs) - 1_000;
     const positions = [...args.positions].sort((a, b) => a.index - b.index);
-    const [state, cp, obs] = await Promise.all([this.pool.poolState(), this.fetchPool(), this.observation.fetch()]);
+    const [state, cp, obs, { terms }] = await Promise.all([this.pool.poolState(), this.fetchPool(), this.observation.fetch(), this.terms()]);
     const bins = await this.pool.bins(state.config);
     const entry = redeemOf(bins, positions);
     const volBps = obs.datum.volBps;
@@ -565,12 +567,13 @@ export class BinTideCover {
     const failures: string[] = [];
     if (cp.capital <= 0n) failures.push("the cover pool has no capital");
     else {
-      q.premium = premium(this.params, args.cap, BigInt(width), args.termMs, BigInt(distance), utilisationBps, volBps);
+      q.premium = premium(terms, args.cap, BigInt(width), args.termMs, BigInt(distance), utilisationBps, volBps);
       q.rateBps = (q.premium * BPS) / args.cap;
     }
-    if (newReserved > cp.capital + q.premium) failures.push("the cover pool does not have the capacity for this cap");
-    if (newReserved > this.params.maxTotalCover) failures.push("the cover pool's total cover cap would be exceeded");
-    const left = this.periodLeft(cp.datum, from);
+    if (newReserved > this.backing(cp.capital + q.premium)) failures.push("the cover pool does not have the capacity for this cap");
+    if (args.termMs > this.params.maxTermMs) failures.push("the term is longer than 30 days: cover is bought per month");
+    if (newReserved > terms.maxTotalCover) failures.push("the cover pool's total cover cap would be exceeded");
+    const left = this.periodLeft(cp.datum, from, terms);
     if (left !== null && args.cap > left) failures.push(`only ${left} lovelace of cover is left for sale this period`);
     if (failures.length) {
       q.fillable = false;
@@ -778,8 +781,10 @@ export class BinTideCover {
     const locked: Record<string, bigint> = { [this.script.hash + name]: 1n };
     if (policyLovelace !== undefined) locked.lovelace = policyLovelace;
     for (const p of q.positions) locked[this.pool.poolId + shareName(p.index)] = p.shares;
+    const { utxo: settingsUtxo } = await this.terms();
     const built = await this.builder.build(
       [
+        referenceInput({ utxo: settingsUtxo, label: "settings" }),
         this.poolSpend(cp.utxo, (tx) => R.underwrite(tx.output("coverPool"), tx.output("policy"))),
         mint.plutus({ script: this.plutus, redeemer: { data: R.delegated() }, assets: { [name]: 1n } }),
         referenceInput({ utxo: state.utxo, label: "pool" }),
@@ -803,10 +808,10 @@ export class BinTideCover {
   }
 
   /** Cover still for sale in the period containing `now`, or null without a per-term cap. */
-  periodLeft(d: CoverPoolDatum, now: number): bigint | null {
+  periodLeft(d: CoverPoolDatum, now: number, terms: CoverTerms): bigint | null {
     if (this.params.periodMs === 0n) return null;
     const sold = BigInt(now) / this.params.periodMs === d.period ? d.sold : 0n;
-    return this.params.maxCoverPerPeriod - sold;
+    return terms.maxCoverPerPeriod - sold;
   }
 
   private window(now?: number) {

@@ -5,7 +5,7 @@ use cardano/transaction.{
 }
 use contracts_library/settings/types.{SettingsDatum}
 use cardano/address.{VerificationKey}
-use protocol_settings.{Params, ProtocolSettings}
+use protocol_settings.{CoverTerms, Params, ProtocolSettings}
 
 pub const test_token_name = "hello world"
 
@@ -49,14 +49,35 @@ pub fn mock_settings_input(pause_protocol: Bool) -> Input {
 pub const test_treasury_key =
   #"7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e"
 
+/// The cover terms the test settings hold.
+pub const test_cover_terms = CoverTerms {
+  r0: 100,
+  kt: 5,
+  ku: 1,
+  kw: 2,
+  kd: 1,
+  kv: 10,
+  max_total_cover: 1_000_000_000,
+  max_cover_per_period: 500_000_000,
+}
+
 /// The Settings UTxO with a protocol fee of `fee_bps` to `test_treasury_key`.
 pub fn mock_settings_with_fee(pause_protocol: Bool, fee_bps: Int) -> Input {
+  mock_settings_full(pause_protocol, fee_bps, test_cover_terms)
+}
+
+pub fn mock_settings_full(
+  pause_protocol: Bool,
+  fee_bps: Int,
+  cover: CoverTerms,
+) -> Input {
   let current: Data =
     ProtocolSettings {
       params: Params {
         pause_protocol,
         protocol_fee_bps: fee_bps,
         fee_to: VerificationKey(test_treasury_key),
+        cover,
       },
     }
   Input {

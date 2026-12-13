@@ -25,8 +25,12 @@ use bintide/names
 use bintide/observe
 use bintide/price_source.{PriceFeed}
 use bintide/reserves
+use protocol_settings.{CoverTerms}
 use contracts_library/vesting/types.{VestedAsset, VestingDatum} as vesting
-use helpers.{mock_settings_input}
+use helpers.{
+  mock_settings_full, mock_settings_input, test_cover_terms,
+  test_settings_policy, test_settings_token_name,
+}
 use bintide/types.{
   Active, Bin, CoverDatum, CoverDelegated, CoverMint, CoverParams, CoverPool,
   CoveredBin, CreateCoverPool, Held, HoldPolicy, Observation, Policy, PoolConfig,
@@ -179,6 +183,11 @@ fn vested(outputs: List<Output>, p: CoverParams, owner: ByteArray, pay: Int, now
   )
 }
 
+/// The capital that may back cover: all but the held-back share.
+fn backing(capital: Int, reserve_bps: Int) -> Int {
+  capital * ( cover_math.bps - reserve_bps ) / cover_math.bps
+}
+
 validator cover(seed: OutputReference, p: CoverParams) {
   mint(redeemer: CoverMint, own_policy: PolicyId, tx: Transaction) {
     when redeemer is {
@@ -251,7 +260,8 @@ validator cover(seed: OutputReference, p: CoverParams) {
             }
           }
           UnderwriterWithdraw { pool_out } -> {
-            // V-7: capital backing active policies cannot leave.
+            // V-7: capital backing active policies cannot leave, nor the
+            // held-back share above it.
             expect Some(out) = list.at(tx.outputs, pool_out)
             expect [Pair(name, burnt)] = own_mint(tx, own_hash)
             let s = -burnt
@@ -259,7 +269,7 @@ validator cover(seed: OutputReference, p: CoverParams) {
             and {
               name == underwriter_name,
               s > 0,
-              capital - paid >= reserved,
+              backing(capital - paid, p.reserve_bps) >= reserved,
               pool_continues(own, out, -paid, CoverPool { total_shares: total_shares - s, reserved, period, sold }),
             }
           }
@@ -311,10 +321,20 @@ validator cover(seed: OutputReference, p: CoverParams) {
                 cap
               }
             expect capital > 0
+            // Premium weights and limits from Settings (delayed changes).
+            let terms =
+              protocol_settings.read(tx, p.settings_policy, p.settings_name).cover
             // V-8: at least the premium formula's result.
             let min_premium =
               cover_math.premium(
-                PremiumModel { r0: p.r0, kt: p.kt, ku: p.ku, kw: p.kw, kd: p.kd, kv: p.kv },
+                PremiumModel {
+                  r0: terms.r0,
+                  kt: terms.kt,
+                  ku: terms.ku,
+                  kw: terms.kw,
+                  kd: terms.kd,
+                  kv: terms.kv,
+                },
                 cap,
                 last.index - first.index + 1,
                 term_end - now,
@@ -339,12 +359,13 @@ validator cover(seed: OutputReference, p: CoverParams) {
               cover_bps <= cover_math.bps,
               deductible >= 0,
               term_end > now,
+              term_end - now <= p.max_term_ms,
               rule_version == cover_math.rule_version,
               state == Active,
               premium >= min_premium,
-              new_reserved <= capital + premium,
-              new_reserved <= p.max_total_cover,
-              p.period_ms == 0 || new_sold <= p.max_cover_per_period,
+              new_reserved <= backing(capital + premium, p.reserve_bps),
+              new_reserved <= terms.max_total_cover,
+              p.period_ms == 0 || new_sold <= terms.max_cover_per_period,
               pool_continues(
                 own,
                 out,
@@ -498,18 +519,14 @@ fn params() -> CoverParams {
     feed_key: test_feed_key,
     max_price_age_ms: 600_000,
     max_window_ms: 300_000,
-    max_total_cover: 1_000_000_000,
-    r0: 100,
-    kt: 5,
-    ku: 1,
-    kw: 2,
-    kd: 1,
-    kv: 10,
+    settings_policy: test_settings_policy,
+    settings_name: test_settings_token_name,
+    reserve_bps: 0,
+    max_term_ms: 2_592_000_000,
     divergence_bps: 500,
     depth_floor: 10_000_000,
     grace_ms: 3_600_000,
     period_ms: 0,
-    max_cover_per_period: 0,
     vesting_hash: vest_hash,
     vest_ms: 0,
     vest_min: 0,
@@ -591,7 +608,18 @@ fn window(lo: Int) -> interval.Interval {
 // ------------------------------------------------------------------- buy
 
 fn buy_refs() -> List<Input> {
-  [pool_input(1, 0, bins_with([0])), bin_input(11, 0, 4_000_000, 10_000_000, 0), observation(1_000_000_000)]
+  [pool_input(1, 0, bins_with([0])), bin_input(11, 0, 4_000_000, 10_000_000, 0), observation(1_000_000_000), mock_settings_input(False)]
+}
+
+/// `t` under Settings holding other cover terms.
+fn with_terms(t: Tx, terms: CoverTerms) -> Tx {
+  Tx {
+    ..t,
+    reference_inputs: list.concat(
+      list.filter(t.reference_inputs, fn(i) { i != mock_settings_input(False) }),
+      [mock_settings_full(False, 0, terms)],
+    ),
+  }
 }
 
 fn buy_tx(pol: CoverDatum, pol_value: Assets, premium: Int, minted: Assets) -> Tx {
@@ -650,7 +678,29 @@ test premium_below_formula_rejected() {
 
 test cover_over_capacity_rejected() {
   // V-8: the cover pool's total cover cap.
-  !run_buy(CoverParams { ..params(), max_total_cover: 4_999_999 }, good_buy())
+  !run_buy(params(), with_terms(good_buy(), CoverTerms { ..test_cover_terms, max_total_cover: 4_999_999 }))
+}
+
+test premium_weights_come_from_settings() {
+  // A dearer rate in Settings: the same premium is now below the formula.
+  !run_buy(params(), with_terms(good_buy(), CoverTerms { ..test_cover_terms, r0: 101 }))
+}
+
+test buy_without_settings_rejected() fail {
+  let t = good_buy()
+  run_buy(params(), Tx { ..t, reference_inputs: list.filter(t.reference_inputs, fn(i) { i != mock_settings_input(False) }) })
+}
+
+test held_back_reserve_limits_cover() {
+  // 100 ADA capital, 95% held back: 5.011 ADA may back 5 ADA of cover ...
+  let ok = run_buy(CoverParams { ..params(), reserve_bps: 9_500 }, good_buy())
+  // ... but not with 99% held back.
+  let too_much = run_buy(CoverParams { ..params(), reserve_bps: 9_900 }, good_buy())
+  ok && !too_much
+}
+
+test term_longer_than_the_maximum_rejected() {
+  !run_buy(CoverParams { ..params(), max_term_ms: term_end - t_buy - 1 }, good_buy())
 }
 
 test two_policy_nfts_rejected() {
@@ -1008,7 +1058,7 @@ test create_cover_pool_without_seed_rejected() fail {
 const day: Int = 86_400_000
 
 fn capped_params() -> CoverParams {
-  CoverParams { ..params(), period_ms: day, max_cover_per_period: 6_000_000 }
+  CoverParams { ..params(), period_ms: day }
 }
 
 /// The buy transaction with the cover pool's period and sold before and after.
@@ -1028,7 +1078,8 @@ fn buy_with(period_in: Int, sold_in: Int, sold_out: Int) -> (CoverDatum, Tx) {
 }
 
 fn run_buy_from(p: CoverParams, d: CoverDatum, t: Tx) -> Bool {
-  cover.spend(fixtures.seed, p, Some(d), Underwrite { pool_out: 0, policy_out: 1 }, ref(60), t)
+  let capped = with_terms(t, CoverTerms { ..test_cover_terms, max_cover_per_period: 6_000_000 })
+  cover.spend(fixtures.seed, p, Some(d), Underwrite { pool_out: 0, policy_out: 1 }, ref(60), capped)
 }
 
 test per_term_cap_first_sale_of_period_accepted() {

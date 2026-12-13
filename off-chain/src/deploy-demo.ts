@@ -28,7 +28,7 @@ import { BinTideObservation, DEMO_OBSERVATION } from "./bintide/observation.js";
 import { BinTideCover, DEMO_COVER, feedAddress } from "./bintide/cover.js";
 import { type PoolRecord } from "./bintide/sdk.js";
 import { type FeedKey, signFeed } from "./fixture-feed.js";
-import { chainTime } from "./settings.js";
+import { chainTime, DEMO_COVER_TERMS } from "./settings.js";
 import { BinTideDao, daoToRecord, DEMO_DAO_THRESHOLDS, DEMO_FEED_REBATE, treasuryFeeCredential, type DaoRecord, type FeedRebate } from "./bintide/dao.js";
 import type { ProposalTimingConfig } from "@contracts-library/meshjs";
 
@@ -272,7 +272,7 @@ export async function deployDemo(ctx: DeployContext, networkName: string): Promi
     // D-39: the protocol fee (default 5 bps) to the DAO treasury, through the
     // Settings module's propose and apply.
     if (protocolFeeBps > 0n) {
-      const proposal = await protocolSettings.propose({ paused: false, protocolFeeBps, feeTo: treasuryFeeCredential(daoLaunch.deployment) });
+      const proposal = await protocolSettings.propose({ paused: false, protocolFeeBps, feeTo: treasuryFeeCredential(daoLaunch.deployment), cover: DEMO_COVER_TERMS });
       txs.proposeFee = await ctx.submit(proposal.built);
       await waitForChain(ctx.provider, proposal.applyAfter + 1_000);
       txs.applyFee = await ctx.submit(await protocolSettings.apply());

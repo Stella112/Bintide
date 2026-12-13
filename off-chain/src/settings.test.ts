@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   decodeSettings,
-  NO_FEE,
+  NO_FEE, DEMO_COVER_TERMS,
   protocolSettingsData,
   type SettingsDeployment,
   settingsRefFor,
@@ -47,7 +47,8 @@ describe("ProtocolSettings off-chain", () => {
     expect(decodeSettings(cbor).state).toEqual({
       paused,
       ...NO_FEE,
-      pending: { paused: !paused, ...NO_FEE, applyAfter: 1_700_000_000_000 },
+      cover: DEMO_COVER_TERMS,
+      pending: { paused: !paused, ...NO_FEE, cover: DEMO_COVER_TERMS, applyAfter: 1_700_000_000_000 },
     });
   });
 
@@ -60,11 +61,11 @@ describe("ProtocolSettings off-chain", () => {
       }),
       "Mesh",
     );
-    expect(decodeSettings(cbor).state).toEqual({ paused: false, ...NO_FEE, pending: null });
+    expect(decodeSettings(cbor).state).toEqual({ paused: false, ...NO_FEE, cover: DEMO_COVER_TERMS, pending: null });
   });
 
   it("round-trips a protocol fee and its treasury (D-39)", () => {
-    const values = { paused: false, protocolFeeBps: 5n, feeTo: { kind: "script" as const, hash: "ab".repeat(28) } };
+    const values = { paused: false, protocolFeeBps: 5n, feeTo: { kind: "script" as const, hash: "ab".repeat(28) }, cover: DEMO_COVER_TERMS };
     const cbor = serializeData(settingsDatumToData({ current: protocolSettingsData(values), next: null, nextApply: null }), "Mesh");
     expect(decodeSettings(cbor).state).toEqual({ ...values, pending: null });
   });

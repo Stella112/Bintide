@@ -495,6 +495,11 @@ export class BinTidePool {
     return { policy, spend: spendRef, swap, stake };
   }
 
+  /** Where the pool's Settings live (cover reads its terms there). */
+  get settingsRef(): SettingsRef {
+    return this.deployment.settings;
+  }
+
   private async settingsUtxo(): Promise<UTxO> {
     const u = await findSettingsUtxo(this.input.provider, this.deployment.settings);
     if (!u) throw new Error(`Settings UTxO not found at ${this.deployment.settings.address}`);

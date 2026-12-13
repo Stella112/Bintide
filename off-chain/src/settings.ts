@@ -82,10 +82,35 @@ export type ProtocolValues = {
   protocolFeeBps: bigint;
   /** Who receives the protocol fee: the treasury. */
   feeTo: FeeCredential;
+  /** Range Cover's premium weights and limits (delayed like the rest). */
+  cover: CoverTerms;
+};
+
+/** The premium formula's weights (DESIGN §13) and the cover limits (lovelace). */
+export type CoverTerms = {
+  r0: bigint;
+  kt: bigint;
+  ku: bigint;
+  kw: bigint;
+  kd: bigint;
+  kv: bigint;
+  maxTotalCover: bigint;
+  maxCoverPerPeriod: bigint;
+};
+
+export const DEMO_COVER_TERMS: CoverTerms = {
+  r0: 100n,
+  kt: 5n,
+  ku: 1n,
+  kw: 2n,
+  kd: 1n,
+  kv: 10n,
+  maxTotalCover: 1_000_000_000n,
+  maxCoverPerPeriod: 500_000_000n,
 };
 
 /** No protocol fee; `feeTo` is then never paid, so it is a zero key hash. */
-export const NO_FEE: Omit<ProtocolValues, "paused"> = { protocolFeeBps: 0n, feeTo: { kind: "key", hash: "00".repeat(28) } };
+export const NO_FEE: Omit<ProtocolValues, "paused" | "cover"> = { protocolFeeBps: 0n, feeTo: { kind: "key", hash: "00".repeat(28) } };
 
 /** The current value and any pending proposal. */
 export type SettingsState = ProtocolValues & {
@@ -133,9 +158,11 @@ export function settingsRefFor(
  * means that pause flag with no protocol fee.
  */
 export function protocolSettingsData(v: boolean | ProtocolValues): Data {
-  const p: ProtocolValues = typeof v === "boolean" ? { paused: v, ...NO_FEE } : v;
+  const p: ProtocolValues = typeof v === "boolean" ? { paused: v, ...NO_FEE, cover: DEMO_COVER_TERMS } : v;
   const cred = p.feeTo.kind === "key" ? mConStr0([p.feeTo.hash]) : mConStr1([p.feeTo.hash]);
-  return mConStr0([mConStr0([p.paused ? mConStr1([]) : mConStr0([]), p.protocolFeeBps, cred])]);
+  const c = p.cover;
+  const cover = mConStr0([c.r0, c.kt, c.ku, c.kw, c.kd, c.kv, c.maxTotalCover, c.maxCoverPerPeriod]);
+  return mConStr0([mConStr0([p.paused ? mConStr1([]) : mConStr0([]), p.protocolFeeBps, cred, cover])]);
 }
 
 type PlutusJson = {
@@ -156,7 +183,8 @@ function constrIndex(value: PlutusJson | undefined): number | null {
 
 function decodeValues(value: PlutusJson | undefined): ProtocolValues {
   const params = value?.fields?.[0];
-  const [flagData, fee, cred] = params?.fields ?? [];
+  const [flagData, fee, cred, terms] = params?.fields ?? [];
+  const t = (terms?.fields ?? []).map((f) => (f.int === undefined ? null : BigInt(f.int)));
   const flag = constrIndex(flagData);
   const credKind = constrIndex(cred);
   if (
@@ -165,7 +193,9 @@ function decodeValues(value: PlutusJson | undefined): ProtocolValues {
     (flag !== 0 && flag !== 1) ||
     fee?.int === undefined ||
     (credKind !== 0 && credKind !== 1) ||
-    typeof cred?.fields?.[0]?.bytes !== "string"
+    typeof cred?.fields?.[0]?.bytes !== "string" ||
+    t.length !== 8 ||
+    t.some((x) => x === null)
   ) {
     throw new Error("Settings value is not a ProtocolSettings record");
   }
@@ -173,6 +203,7 @@ function decodeValues(value: PlutusJson | undefined): ProtocolValues {
     paused: flag === 1,
     protocolFeeBps: BigInt(fee.int),
     feeTo: { kind: credKind === 0 ? "key" : "script", hash: cred.fields[0].bytes },
+    cover: { r0: t[0]!, kt: t[1]!, ku: t[2]!, kw: t[3]!, kd: t[4]!, kv: t[5]!, maxTotalCover: t[6]!, maxCoverPerPeriod: t[7]! },
   };
 }
 
@@ -237,7 +268,7 @@ export type SettingsInput = {
  * deployment to persist once it is submitted.
  */
 export async function launchSettings(
-  input: SettingsInput & { applyDelay?: number; paused?: boolean; protocolFeeBps?: bigint; feeTo?: FeeCredential },
+  input: SettingsInput & { applyDelay?: number; paused?: boolean; protocolFeeBps?: bigint; feeTo?: FeeCredential; cover?: CoverTerms },
 ): Promise<{ built: BuiltTx; deployment: SettingsDeployment }> {
   const builder = new TxBuilder({ network: input.network, provider: input.provider });
   const { utxos, changeAddress } = await builder.readPayer(input.wallet);
@@ -259,6 +290,7 @@ export async function launchSettings(
         paused: input.paused ?? false,
         protocolFeeBps: input.protocolFeeBps ?? 0n,
         feeTo: input.feeTo ?? (input.protocolFeeBps ? { kind: "key", hash: authKeyHash } : NO_FEE.feeTo),
+        cover: input.cover ?? DEMO_COVER_TERMS,
       }),
       next: null,
       nextApply: null,

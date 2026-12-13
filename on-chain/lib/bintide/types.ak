@@ -189,21 +189,20 @@ pub type CoverParams {
   feed_key: ByteArray,
   max_price_age_ms: Int,
   max_window_ms: Int,
-  max_total_cover: Int,
-  r0: Int,
-  kt: Int,
-  ku: Int,
-  kw: Int,
-  kd: Int,
-  /// Premium weight of the observation's measured volatility (D-44).
-  kv: Int,
+  /// The Settings instance that holds the premium weights and cover limits.
+  settings_policy: PolicyId,
+  settings_name: ByteArray,
+  /// The share of capital held back: never counted to back cover, and not
+  /// withdrawable while it keeps the backing above the liabilities.
+  reserve_bps: Int,
+  /// The longest a policy may run (the demo: 30 days, one premium each).
+  max_term_ms: Int,
   divergence_bps: Int,
   depth_floor: Int,
   grace_ms: Int,
-  /// Per-term cap: at most `max_cover_per_period` of cover sold in each
-  /// period of `period_ms` (0: no per-term cap).
+  /// Per-term cap: at most Settings' `max_cover_per_period` of cover sold in
+  /// each period of `period_ms` (0: no per-term cap).
   period_ms: Int,
-  max_cover_per_period: Int,
   /// Streamed payouts: a payout of at least `vest_min` goes to the contracts
   /// library's linear vesting script (`vesting_hash`), releasing to the owner
   /// over `vest_ms` (0: paid directly, as before).
