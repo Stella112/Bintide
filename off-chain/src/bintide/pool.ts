@@ -621,7 +621,18 @@ export class BinTidePool {
    * Build a swap from a quote. The pool state and every bin are spent with
    * `Swap`; the swap script runs once, as a withdrawal of 0, and checks it all.
    */
-  buildSwap = async (pool: PoolState, quote: SwapQuote, payer?: Payer, validUntil?: number): Promise<BuiltTx> => {
+  /**
+   * `recipient`: pay this value to another address in the same transaction
+   * (a checkout paying a supplier exactly the swap's output); the payer keeps
+   * the rest as change. The pool's validators do not see it.
+   */
+  buildSwap = async (
+    pool: PoolState,
+    quote: SwapQuote,
+    payer?: Payer,
+    validUntil?: number,
+    recipient?: { address: string; value: Record<string, bigint> },
+  ): Promise<BuiltTx> => {
     if (quote.legs.length === 0) throw new Error(quote.shortfall ?? "empty swap");
     const [refs, settings] = await Promise.all([this.refs(), this.settingsUtxo()]);
     const c = pool.config;
@@ -667,6 +678,7 @@ export class BinTidePool {
     ];
     // A quote's validity window: a signed swap cannot land after it.
     if (validUntil !== undefined) parts.push(validity({ until: validUntil }) as never);
+    if (recipient) parts.push(output({ address: recipient.address, value: recipient.value, label: "recipient" }) as never);
     return this.builder.build(parts, { payer: this.payer(payer) });
   };
 }

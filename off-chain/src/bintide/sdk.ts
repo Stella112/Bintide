@@ -22,6 +22,7 @@ import { bitIsSet, depositShares, ladderPrice, PRICE_SCALE, shareName, withdrawA
 import { BinTideObservation, type Observation, type ObservationParams } from "./observation.js";
 import { BinTideCover, decodeFeed, DEMO_COVER, type CoverParams, type CoverPoolView, type CoverQuote, type PolicyDatum } from "./cover.js";
 import { addWitnesses, deserializeAddress, pubKeyAddress, serializeAddressObj } from "@meshsdk/core";
+import { alertsFor, flatOutput, flatPoolLike, impactBps, planRebalance, type Alert, type AlertLimits, type RebalancePlan } from "./risk.js";
 import {
   amountOf,
   BinTidePool,
@@ -229,6 +230,14 @@ export type PositionView = {
   cover?: CoverStatus[];
   /** One warning per condition; never a single safety score. */
   warnings: string[];
+};
+
+export type PoolSnapshot = {
+  poolId: string;
+  activeIndex: number;
+  bins: { index: number; base: bigint; quote: bigint; txHash: string }[];
+  observation?: { lastUpdate: bigint; txHash: string };
+  policies: { name: string; state: string; owner: string; cap: bigint }[];
 };
 
 export type ScenarioResult = {
@@ -572,18 +581,18 @@ export class BinTide {
    * rebuilds). A quote without its plan (one that came over JSON) is quoted
    * again and must still meet its minReceived and maxPaid.
    */
-  async buildSwap(quote: SwapQuoteView, payer?: Payer): Promise<BuiltTx> {
+  async buildSwap(quote: SwapQuoteView, payer?: Payer, recipient?: { address: string; value: Record<string, bigint> }): Promise<BuiltTx> {
     if (!quote.fillable) throw new Error(quote.failure ?? "the quote cannot be filled");
     const { e } = await this.resolve(quote.poolId);
     const plan = plans.get(quote);
     if (!plan) {
       const fresh = await this.quoteSwap(quote.request);
       this.checkAgainst(quote, fresh);
-      return this.buildSwap(fresh, payer);
+      return this.buildSwap(fresh, payer, recipient);
     }
     const spent = await this.spentOf(e, quote.dependsOn);
     if (spent.length) throw new StaleQuoteError(spent);
-    return e.pool.buildSwap(plan.state, plan.swap, payer, quote.validUntil);
+    return e.pool.buildSwap(plan.state, plan.swap, payer, quote.validUntil, recipient);
   }
 
   /** A failure caused by state that moved: a stale quote, or a rejected submission whose inputs are now spent. */
@@ -797,6 +806,112 @@ export class BinTide {
       if (entry) r.holdValueInQuote = (entry.base * price) / PRICE_SCALE + entry.quote;
       return r;
     });
+  }
+
+  // ------------------------------------------------------- live state
+
+  /**
+   * What the event watcher compares between polls: each bin's reserves and the
+   * transaction that last touched it, the price observation's last update, and
+   * each Range Cover policy's state.
+   */
+  async snapshot(poolId: string): Promise<PoolSnapshot> {
+    const { e, state } = await this.resolve(poolId);
+    const bins = await e.pool.bins(state.config);
+    const snap: PoolSnapshot = {
+      poolId,
+      activeIndex: state.activeIndex,
+      bins: bins.map((b) => ({ index: b.index, base: b.x, quote: b.y, txHash: b.utxo.input.txHash })),
+      policies: [],
+    };
+    if (e.observation) {
+      try {
+        const o = await e.observation.fetch();
+        snap.observation = { lastUpdate: o.datum.lastUpdate, txHash: o.utxo.input.txHash };
+      } catch {
+        // none on chain
+      }
+    }
+    if (e.cover) {
+      try {
+        snap.policies = (await e.cover.policies()).map((p) => ({ name: p.name, state: p.datum.state.kind, owner: p.datum.owner, cap: p.datum.cap }));
+      } catch {
+        // no cover pool on chain
+      }
+    }
+    return snap;
+  }
+
+  // ------------------------------------------------- risk and execution
+
+  /** Alerts for every position the owner holds: one per condition, never a score. */
+  async getAlerts(owner: string, limits: AlertLimits = {}): Promise<Alert[]> {
+    const now = BigInt(await chainTime(this.options.provider));
+    return (await this.getPositions(owner)).flatMap((p) => alertsFor(p, now, limits));
+  }
+
+  /**
+   * Preview moving a position into `targets` before signing anything: what is
+   * withdrawn, the swap needed (quoted, with its fee) and what goes in each bin.
+   * The swap fee is exact; network fees appear as each transaction is built.
+   */
+  async previewRebalance(positionId: string, targets: number[]): Promise<RebalancePlan & { swapQuote?: SwapQuoteView; costInQuote: bigint }> {
+    const p = await this.getPosition(positionId);
+    if (p.bins.length === 0) throw new Error("the position holds no shares");
+    const plan = planRebalance(p, p.activeIndex, targets);
+    let swapQuote: SwapQuoteView | undefined;
+    let costInQuote = 0n;
+    if (plan.swap) {
+      swapQuote = await this.quoteSwap({ pair: p.pair, side: plan.swap.side, amount: plan.swap.amountOut, exact: "out" });
+      // The fee is paid in the input asset: quote for a buy, base for a sell.
+      costInQuote = plan.swap.side === "buy" ? swapQuote.fee : (swapQuote.fee * p.activePrice) / PRICE_SCALE;
+    }
+    return { ...plan, swapQuote, costInQuote };
+  }
+
+  /**
+   * The same swap on this pool and on a flat (constant-product, full-range)
+   * pool holding the same total value at the same fee: the output of each and
+   * its loss to price impact. A MODEL of the flat pool; the BinTide side is the
+   * executable quote.
+   */
+  async compareFlatPool(pair: Pair, side: "buy" | "sell", amountIn: bigint) {
+    const { e, state } = await this.resolve(pair);
+    const bins = await e.pool.bins(state.config);
+    const spot = ladderPrice(state.config.basePriceNum, state.config.stepBps, state.activeIndex);
+    const flat = flatPoolLike(bins.map((b) => ({ base: b.x, quote: b.y })), spot);
+    const fee = state.config.feeBps;
+    const buyBase = side === "buy";
+    const flatOut = buyBase ? flatOutput(amountIn, flat.quote, flat.base, fee) : flatOutput(amountIn, flat.base, flat.quote, fee);
+    const quote = await this.quoteSwap({ pair, side, amount: amountIn, exact: "in" });
+    return {
+      amountIn,
+      side,
+      spotPrice: spot,
+      liquidityInQuote: flat.valueInQuote,
+      bintide: { amountOut: quote.fillable ? quote.amountOut : 0n, impactBps: quote.fillable ? impactBps(amountIn, quote.amountOut, spot, buyBase, fee) : null, binsUsed: quote.binsUsed, fillable: quote.fillable, failure: quote.failure },
+      flat: { amountOut: flatOut, impactBps: impactBps(amountIn, flatOut, spot, buyBase, fee), reserves: { base: flat.base, quote: flat.quote } },
+    };
+  }
+
+  /**
+   * Checkout: pay `recipient` exactly `amount` of the asset bought, swapping
+   * from the payer's other asset in one transaction (an exact-output swap whose
+   * output goes to the recipient). `maxIn` refuses a quote that costs more.
+   */
+  async quoteCheckout(pair: Pair, buy: "base" | "quote", amount: bigint, maxIn?: bigint): Promise<SwapQuoteView> {
+    const q = await this.quoteSwap({ pair, side: buy === "base" ? "buy" : "sell", amount, exact: "out" });
+    if (q.fillable && maxIn !== undefined && q.amountIn > maxIn) {
+      return { ...q, fillable: false, failure: `costs ${q.amountIn}, more than the limit ${maxIn}` };
+    }
+    return q;
+  }
+
+  async buildCheckout(quote: SwapQuoteView, payer: Payer, recipient: string): Promise<BuiltTx> {
+    const p = quote.request.pair;
+    const out = quote.request.side === "buy" ? p.base : p.quote;
+    const unit = out.policy === "" ? "lovelace" : out.policy + out.name;
+    return this.buildSwap(quote, payer, { address: recipient, value: { [unit]: quote.amountOut } });
   }
 
   // ---------------------------------------------------------- 5. cover

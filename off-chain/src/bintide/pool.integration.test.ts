@@ -24,6 +24,8 @@ import { BinTide, pairKey, StaleQuoteError, type PoolRecord } from "./sdk.js";
 import { createApiServer } from "../api/server.js";
 import { type AddressInfo } from "node:net";
 import { PredictionMarket } from "../../demo-client/market.js";
+import { Lender } from "../../demo-client/lender.js";
+import { EventHub } from "../api/events.js";
 import { chainTime } from "../settings.js";
 import { BinTideCover, DEMO_COVER } from "./cover.js";
 import { generateFeedKey, signFeed } from "../fixture-feed.js";
@@ -973,6 +975,105 @@ const DEMO_MAX_BINS = 20;
       expect(back.cover).toEqual([]);
       expect(back.bins).toHaveLength(11);
       console.log(`[frontend] swap, position, cover bought and settled (payout ${settled.payout} lovelace)`);
+    } finally {
+      server.close();
+    }
+  }, 1_500_000);
+
+  // INVARIANTS E-11 (e2e_extensions): on the demo deployment, the checkout pays
+  // a second address exactly the invoice in one swap; the flat-pool comparison,
+  // alerts and rebalance preview answer over HTTP; the lender client values
+  // collateral at the fixture price, caps it by depth and liquidates into the
+  // bins; and the event watcher reports the fills it sees.
+  it("e2e_extensions: checkout, flat-pool comparison, alerts, rebalance preview, lender and live events", async () => {
+    const provider = new YaciProvider(indexerUrl, adminUrl);
+    const words = MeshWallet.brew() as string[];
+    const wallet = new MeshWallet({ networkId: 0, fetcher: provider, submitter: provider, key: { type: "mnemonic", words } });
+    await wallet.init();
+    const address = await wallet.getChangeAddress();
+    for (const ada of ["10", "10000", "10000"]) await topup(provider, address, ada);
+    await poll(() => provider.fetchAddressUTxOs(address), (u) => u.length >= 3);
+    const network = await resolveNetwork(
+      { network: "preprod", networkId: 0, provider: { kind: "yaci", url: indexerUrl, adminUrl }, mnemonic: words },
+      provider,
+    );
+    const submit = async (b: BuiltTx) => {
+      await b.sign();
+      await b.submit();
+      await waitForTx(provider, b.txHash, address);
+      return b.txHash;
+    };
+    const { pools } = await deployDemo({ provider, network, wallet, address, submit, feedKey: generateFeedKey(), graceMs: 3_600_000n }, "devnet");
+    const sdk = new BinTide({ provider, network, pools });
+    const [ada] = await sdk.discoverPools();
+    const events = new EventHub(sdk, 3_600_000, false);
+    expect(await events.poll()).toEqual([]); // the first round only takes a snapshot
+
+    const server = createApiServer(sdk, { events }).listen(0);
+    await new Promise((r) => server.once("listening", r));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const call = async (path: string, body?: unknown) => {
+      const r = await fetch(base + path, body ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) } : undefined);
+      const out = await r.json();
+      if (!r.ok) throw new Error(`${path}: ${out.error}`);
+      return out;
+    };
+    const signAndSubmit = async (built: { tx: string }) => {
+      const witness = await wallet.signTx(built.tx, true, false);
+      const { txHash } = await call("/submit", { tx: built.tx, witness });
+      await waitForTx(provider, txHash, address);
+      return txHash as string;
+    };
+
+    try {
+      // Flat-pool comparison: 20 tUSD in. The bins near the price give more.
+      const cmp = await call(`/compare?${new URLSearchParams({ pair: ada!.pairKey, side: "buy", amount: "20000000" })}`);
+      expect(cmp.bintide.fillable).toBe(true);
+      expect(BigInt(cmp.bintide.amountOut)).toBeGreaterThan(BigInt(cmp.flat.amountOut));
+      expect(cmp.bintide.impactBps).toBeLessThan(cmp.flat.impactBps);
+
+      // Checkout: pay a supplier exactly 3 tUSD from ADA, in one transaction.
+      const supplierWallet = new MeshWallet({ networkId: 0, fetcher: provider, key: { type: "mnemonic", words: MeshWallet.brew() as string[] } });
+      await supplierWallet.init();
+      const supplierAddress = await supplierWallet.getChangeAddress();
+      const checkout = await call("/build/checkout", { pair: ada!.pairKey, receive: "quote", amount: "3000000", maxIn: "20000000", recipient: supplierAddress, address });
+      expect(checkout.quote.amountOut).toBe("3000000");
+      await signAndSubmit(checkout);
+      const got = await provider.fetchAddressUTxOs(supplierAddress);
+      const tusd = ada!.pair.quote.policy + ada!.pair.quote.name;
+      expect(got.reduce((t, u) => t + amountOf(u, tusd), 0n)).toBe(3_000_000n);
+
+      // The watcher sees that swap as a fill.
+      const seen = await events.poll();
+      expect(seen.some((e) => e.type === "fill" && e.txHash === checkout.txHash)).toBe(true);
+
+      // Alerts with a tight exposure limit: the deployer holds more ADA than tUSD.
+      const alerts = await call(`/alerts/${address}?maxExposureBps=5000`);
+      expect(alerts.some((a: { kind: string }) => a.kind === "exposure")).toBe(true);
+
+      // Rebalance preview into the three bins around the price.
+      const preview = await call(`/rebalance?${new URLSearchParams({ positionId: `${ada!.poolId}:${address}`, bins: "-1,0,1" })}`);
+      expect(preview.withdraw.length).toBe(11);
+      expect(preview.deposits.map((d: { index: number }) => d.index)).toEqual([-1, 0, 1]);
+      expect(preview.transactions).toBe(11 + (preview.swap ? 1 : 0) + 3);
+      if (preview.swap) expect(preview.swapQuote.fillable).toBe(true);
+
+      // Lender: 100 ADA of collateral at the fixture price, capped by depth.
+      const lender = await Lender.open(sdk, ada!.pair, { maxLtvBps: 5_000n, depthShareBps: 5_000n, maxPriceAgeMs: 3_600_000 });
+      const limit = await lender.borrowLimit(100_000_000n);
+      expect(limit.refused).toBeUndefined();
+      expect(limit.byLtv).toBe((limit.collateralValue * 5_000n) / 10_000n);
+      expect(limit.limit).toBe(limit.byLtv < limit.byDepth ? limit.byLtv : limit.byDepth);
+      // Liquidate 2 ADA of seized collateral into the bids.
+      const liq = await lender.quoteLiquidation(2_000_000n, 1n);
+      expect(liq.fillable).toBe(true);
+      const built = await lender.buildLiquidation(liq, address);
+      await built.sign({ signers: wallet as never });
+      await built.submit();
+      await waitForTx(provider, built.txHash, address);
+      const after = await events.poll();
+      expect(after.some((e) => e.type === "fill" && e.txHash === built.txHash)).toBe(true);
+      console.log(`[extensions] flat ${cmp.flat.impactBps} bps vs bins ${cmp.bintide.impactBps} bps; checkout ${checkout.txHash}; borrow limit ${limit.limit}`);
     } finally {
       server.close();
     }

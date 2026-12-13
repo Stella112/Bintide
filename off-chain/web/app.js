@@ -206,6 +206,7 @@ $("#swap-form").addEventListener("submit", async (ev) => {
     if (!q.fillable) html += `<p class="error">Cannot fill: ${esc(q.failure)}</p>`;
     else html += `<div class="actions"><button id="swap-go">Sign and swap</button></div>`;
     $("#swap-quote").innerHTML = html;
+    compareFlat(req).catch(() => ($("#swap-compare").innerHTML = ""));
     const go = $("#swap-go");
     if (go)
       go.onclick = async () => {
@@ -221,6 +222,23 @@ $("#swap-form").addEventListener("submit", async (ev) => {
     fail(e);
   }
 });
+
+/** The same input on a flat (full-range, constant-product) pool of the same value: a model, beside the real quote. */
+async function compareFlat(req) {
+  if (req.exact !== "in") {
+    $("#swap-compare").innerHTML = "";
+    return;
+  }
+  const c = await api("/compare?" + new URLSearchParams({ pair: req.pair, side: req.side, amount: req.amount }));
+  const outL = req.side === "buy" ? baseL() : quoteL();
+  const pct = (bps) => (bps === null ? "–" : (bps / 100).toFixed(2) + "%");
+  $("#swap-compare").innerHTML = `<h2>Same trade on a flat pool</h2>
+    <p class="note">A model: a constant-product pool holding the same ${fmt(c.liquidityInQuote)} ${esc(quoteL())} of value across every price, at the same fee. BinTide's side is the executable quote above.</p>
+    <table><thead><tr><th></th><th>You receive</th><th>Lost to price impact</th></tr></thead><tbody>
+      <tr><td>BinTide bins</td><td>${fmt(c.bintide.amountOut)} ${esc(outL)}</td><td>${pct(c.bintide.impactBps)}</td></tr>
+      <tr><td>Flat pool (model)</td><td>${fmt(c.flat.amountOut)} ${esc(outL)}</td><td>${pct(c.flat.impactBps)}</td></tr>
+    </tbody></table>`;
+}
 
 // ------------------------------------------------------ deposit and limit
 
@@ -308,6 +326,43 @@ async function loadPosition() {
   document.querySelectorAll("[data-settle]").forEach((b) => (b.onclick = () => coverAction("settle", b.dataset.settle)));
   document.querySelectorAll("[data-hold]").forEach((b) => (b.onclick = () => coverAction("hold", b.dataset.hold)));
 }
+
+$("#alerts-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  try {
+    needWallet();
+    const limit = new FormData(ev.target).get("limit");
+    const q = limit ? "?" + new URLSearchParams({ maxExposureBps: String(Math.round(Number(limit) * 100)) }) : "";
+    const alerts = (await api(`/alerts/${state.address}${q}`)).filter((a) => a.positionId.startsWith(state.pool.poolId));
+    $("#alerts").innerHTML = alerts.length
+      ? `<ul class="warn">${alerts.map((a) => `<li><strong>${esc(a.kind)}</strong>: ${esc(a.message)}</li>`).join("")}</ul>`
+      : `<p class="muted">No alerts for this position.</p>`;
+  } catch (e) {
+    fail(e);
+  }
+});
+
+$("#rebalance-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  try {
+    needWallet();
+    const bins = new FormData(ev.target).get("bins");
+    const r = await api("/rebalance?" + new URLSearchParams({ positionId: positionId(), bins }));
+    let html = `<dl class="kv"><dt>Value now</dt><dd>${fmt(r.valueInQuote)} ${esc(quoteL())}</dd><dt>Withdraw</dt><dd>bins ${r.withdraw.join(", ")}</dd>`;
+    if (r.swap) {
+      const inL = r.swap.side === "buy" ? quoteL() : baseL();
+      const outL = r.swap.side === "buy" ? baseL() : quoteL();
+      html += `<dt>Swap</dt><dd>${r.swapQuote.fillable ? `pay ${fmt(r.swapQuote.amountIn)} ${esc(inL)} for ${fmt(r.swap.amountOut)} ${esc(outL)}, fee ${fmt(r.swapQuote.fee)} ${esc(inL)}` : `cannot fill: ${esc(r.swapQuote.failure)}`}</dd>`;
+    } else html += `<dt>Swap</dt><dd>none needed</dd>`;
+    html += `<dt>Swap cost</dt><dd>${fmt(r.costInQuote)} ${esc(quoteL())}</dd><dt>Transactions</dt><dd>${r.transactions}</dd></dl>`;
+    html += `<table><thead><tr><th>Bin</th><th>Deposit ${esc(baseL())}</th><th>Deposit ${esc(quoteL())}</th></tr></thead><tbody>${r.deposits
+      .map((d) => `<tr><td>${d.index}</td><td>${fmt(d.base)}</td><td>${fmt(d.quote)}</td></tr>`)
+      .join("")}</tbody></table>`;
+    $("#rebalance").innerHTML = html;
+  } catch (e) {
+    fail(e);
+  }
+});
 
 async function coverAction(kind, policy) {
   try {
@@ -399,6 +454,73 @@ async function loadSolvency() {
     card("Withdrawable by underwriters now", `${fmt(c.withdrawable)} ADA`, "capital above the liabilities");
 }
 
+// -------------------------------------------------------------- checkout
+
+$("#checkout-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  try {
+    const f = new FormData(ev.target);
+    if (state.pool.pair.base.policy !== "") throw new Error("checkout pays tUSD from ADA: choose the ADA/tUSD pool");
+    const amount = toUnits(f.get("amount")).toString();
+    const req = { pair: state.pool.pairKey, side: "sell", exact: "out", amount };
+    const q = await api("/quote?" + new URLSearchParams({ kind: "swap", ...req }));
+    const maxIn = f.get("maxIn") ? toUnits(f.get("maxIn")).toString() : undefined;
+    let html = `<dl class="kv">
+      <dt>Supplier receives</dt><dd>${fmt(q.amountOut)} ${esc(quoteL())} (exactly)</dd>
+      <dt>You pay</dt><dd>${fmt(q.amountIn)} ADA</dd>
+      <dt>Swap fee (stays in the bins)</dt><dd>${fmt(q.fee)} ADA</dd>
+      <dt>Bins used</dt><dd>${q.binsUsed}</dd>
+      <dt>Valid until</dt><dd>${new Date(q.validUntil).toLocaleTimeString()}</dd>
+    </dl>`;
+    if (!q.fillable) html += `<p class="error">Cannot fill: ${esc(q.failure)}</p>`;
+    else if (maxIn && BigInt(q.amountIn) > BigInt(maxIn)) html += `<p class="error">Costs ${fmt(q.amountIn)} ADA, more than your limit of ${fmt(maxIn)} ADA: not built.</p>`;
+    else html += `<div class="actions"><button id="checkout-go">Build, sign and pay</button></div>`;
+    $("#checkout-quote").innerHTML = html;
+    const go = $("#checkout-go");
+    if (go)
+      go.onclick = async () => {
+        try {
+          needWallet();
+          const built = await api("/build/checkout", { pair: state.pool.pairKey, receive: "quote", amount, ...(maxIn ? { maxIn } : {}), recipient: f.get("recipient"), address: state.address });
+          const txHash = await signAndSubmit(built, "payment");
+          $("#receipt").innerHTML = `<div class="card"><h3>Receipt</h3><dl class="kv">
+            <dt>Paid to</dt><dd class="mono">${esc(f.get("recipient"))}</dd>
+            <dt>Amount</dt><dd>${fmt(built.quote.amountOut)} ${esc(quoteL())} <span class="badge">TESTNET FIXTURE</span></dd>
+            <dt>Cost</dt><dd>${fmt(built.quote.amountIn)} ADA, of which swap fee ${fmt(built.quote.fee)} ADA</dd>
+            <dt>Network fee</dt><dd>${fmt(built.fee)} ADA, plus the minimum ADA the supplier's token output carries</dd>
+            <dt>Off-ramp to naira</dt><dd>not measured (outside this build)</dd>
+            <dt>Transaction</dt><dd class="mono">${esc(txHash)}</dd>
+            <dt>Time</dt><dd>${new Date().toLocaleString()}</dd></dl></div>`;
+        } catch (e) {
+          fail(e);
+        }
+      };
+  } catch (e) {
+    fail(e);
+  }
+});
+
+// ------------------------------------------------------------------ live
+
+function listenEvents() {
+  if (!window.EventSource) return;
+  const src = new EventSource("events");
+  const show = (type) => (ev) => {
+    const e = JSON.parse(ev.data);
+    if (state.pool && e.poolId !== state.pool.poolId) return;
+    const list = $("#events");
+    if (list.querySelector(".muted")) list.innerHTML = "";
+    const what =
+      e.txHash !== undefined
+        ? `${type}${e.bins ? ` in bin${e.bins.length > 1 ? "s" : ""} ${e.bins.map((b) => b.index).join(", ")}` : ""} <span class="mono">${esc(e.txHash.slice(0, 16))}…</span>`
+        : `${type}: policy <span class="mono">${esc(e.policy.slice(0, 12))}…</span>, cap ${fmt(e.cap)} ADA`;
+    list.insertAdjacentHTML("afterbegin", `<li>${new Date().toLocaleTimeString()} · ${what}</li>`);
+    while (list.children.length > 12) list.lastChild.remove();
+    if (type === "fill" || type === "bin-change") refresh().catch(() => {});
+  };
+  for (const t of ["fill", "bin-change", "observation", "cover-bought", "cover-held", "cover-closed"]) src.addEventListener(t, show(t));
+}
+
 // ------------------------------------------------------------------ boot
 
 document.querySelectorAll("nav button").forEach((b) =>
@@ -413,4 +535,5 @@ $("#connect").addEventListener("click", connect);
 listWallets();
 setTimeout(listWallets, 800); // wallets inject window.cardano after load
 loadPools().catch(fail);
+listenEvents();
 setInterval(() => state.pool && refresh(), 30_000);

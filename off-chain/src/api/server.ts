@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { type BinTide } from "../bintide/sdk.js";
+import { EventHub } from "./events.js";
 import { openapi } from "./openapi.js";
 import { BadRequest, match, toJson } from "./routes.js";
 
@@ -35,15 +36,16 @@ const WEB_FILES: Record<string, [string, string]> = {
   "/style.css": ["style.css", "text/css; charset=utf-8"],
 };
 
-export function createApiServer(sdk: BinTide, options: { webDir?: string | null } = {}): Server {
+export function createApiServer(sdk: BinTide, options: { webDir?: string | null; events?: EventHub } = {}): Server {
   const webDir = options.webDir === undefined ? WEB_DIR : options.webDir;
+  const events = options.events ?? new EventHub(sdk);
   return createServer(async (req, res) => {
     const send = (status: number, body: unknown) => {
       res.writeHead(status, {
         "content-type": "application/json",
         "access-control-allow-origin": "*",
         "access-control-allow-headers": "content-type",
-        "access-control-allow-methods": "GET, POST, OPTIONS",
+        "access-control-allow-methods": "GET, POST, DELETE, OPTIONS",
       });
       res.end(toJson(body));
     };
@@ -59,12 +61,13 @@ export function createApiServer(sdk: BinTide, options: { webDir?: string | null 
       }
       const found = match(req.method ?? "GET", url.pathname);
       if (!found) return send(404, { error: `no route ${req.method} ${url.pathname}` });
+      if (found.route.stream) return events.stream(res);
       const input: Record<string, string> = {
         ...Object.fromEntries(url.searchParams),
         ...(req.method === "POST" ? await readBody(req) : {}),
         ...found.params,
       };
-      send(200, await found.route.handler(sdk, input));
+      send(200, await found.route.handler(sdk, input, { events }));
     } catch (e) {
       if (e instanceof BadRequest) return send(e.status, { error: e.message });
       send(500, { error: (e as Error)?.message ?? String(e) });

@@ -4,6 +4,7 @@
 // the contracts. Amounts and prices travel as decimal strings (they exceed
 // JavaScript numbers); prices are scaled by 10^12, quote per base unit.
 
+import { type EventHub } from "./events.js";
 import { core } from "@meshsdk/core";
 
 import { type BinTide, parsePair, splitPositionId, type Pair, type SwapRequest } from "../bintide/sdk.js";
@@ -19,8 +20,11 @@ export type ParamSpec = {
 
 export type BodySpec = Record<string, { description: string; type: "string" | "integer"; required: boolean; enum?: string[] }>;
 
+/** What a handler may use besides the SDK: the server's event hub. */
+export type RouteContext = { events?: EventHub };
+
 export type Route = {
-  method: "GET" | "POST";
+  method: "GET" | "POST" | "DELETE";
   /** OpenAPI path, `{name}` for a path parameter. */
   path: string;
   summary: string;
@@ -28,7 +32,9 @@ export type Route = {
   body?: BodySpec;
   /** What the 200 response holds, in words. */
   returns: string;
-  handler: (sdk: BinTide, input: Record<string, string>) => Promise<unknown>;
+  handler: (sdk: BinTide, input: Record<string, string>, ctx: RouteContext) => Promise<unknown>;
+  /** A server-sent event stream (text/event-stream), served by the server itself. */
+  stream?: true;
 };
 
 /** A client error: the request is wrong, not the server. */
@@ -362,6 +368,110 @@ export const routes: Route[] = [
       const eb = big(input, "entryBase", true);
       const eq = big(input, "entryQuote", true);
       return sdk.simulatePosition(positionId(input), prices, eb !== undefined || eq !== undefined ? { base: eb ?? 0n, quote: eq ?? 0n } : undefined);
+    },
+  },
+  {
+    method: "GET",
+    path: "/events",
+    summary: "Live updates: a server-sent event stream",
+    params: [],
+    returns:
+      "text/event-stream. Events: fill (a swap changed bins), bin-change (a deposit, withdrawal or limit order), observation (the price observation was updated), cover-bought, cover-held, cover-closed. Each data line is the event as JSON. The server polls the chain while someone listens (every 20 s by default).",
+    stream: true,
+    handler: async () => {
+      throw new BadRequest("an event stream: open it with an EventSource");
+    },
+  },
+  {
+    method: "POST",
+    path: "/webhooks",
+    summary: "Register a webhook for the same events",
+    params: [],
+    body: { url: { description: "The http(s) URL each event is POSTed to.", type: "string", required: true } },
+    returns:
+      "The webhook's id and its secret, returned once. Each POST carries x-bintide-signature: the HMAC-SHA256 of the raw body under the secret, hex. Off unless the server runs with BINTIDE_WEBHOOKS=on; kept in memory only.",
+    handler: async (_sdk, input, ctx) => {
+      if (!ctx.events) throw new BadRequest("this server has no event hub", 404);
+      try {
+        return ctx.events.register(str(input, "url"));
+      } catch (e) {
+        throw new BadRequest((e as Error).message, ctx.events.webhooksEnabled ? 400 : 403);
+      }
+    },
+  },
+  {
+    method: "DELETE",
+    path: "/webhooks/{id}",
+    summary: "Remove a webhook",
+    params: [{ name: "id", in: "path", required: true, type: "string", description: "The id returned at registration." }],
+    returns: "{ removed: true } when the webhook existed.",
+    handler: async (_sdk, input, ctx) => {
+      if (!ctx.events?.unregister(str(input, "id"))) throw new BadRequest("no such webhook", 404);
+      return { removed: true };
+    },
+  },
+  {
+    method: "GET",
+    path: "/alerts/{owner}",
+    summary: "Alerts for an address's positions",
+    params: [
+      { name: "owner", in: "path", required: true, type: "string", description: "A wallet address (bech32 or CIP-30 hex)." },
+      { name: "maxExposureBps", in: "query", required: false, type: "integer", description: "Alert when one asset is more than this share of a position's value (default 8000)." },
+      { name: "coverEndingWithinMs", in: "query", required: false, type: "integer", description: "Alert when cover ends within this many ms (default 24 h)." },
+    ],
+    returns: "One alert per condition per position (out of range, exposure over the limit, stale observation, cover held, ending or expired, cover pool near capacity). Never a single score.",
+    handler: (sdk, input) =>
+      sdk.getAlerts(address(input, "owner"), { maxExposureBps: int(input, "maxExposureBps", true), coverEndingWithinMs: int(input, "coverEndingWithinMs", true) }),
+  },
+  {
+    method: "GET",
+    path: "/rebalance",
+    summary: "Preview a rebalance into chosen bins, before signing",
+    params: [
+      { name: "positionId", in: "query", required: true, type: "string", description: "<pool id>:<owner address>." },
+      { name: "bins", in: "query", required: true, type: "string", description: "Comma-separated target bin indices." },
+    ],
+    returns: "The bins withdrawn, the swap needed (an exact-output quote with its fee), what goes into each target bin, the number of transactions and the swap cost in quote units. A model of the plan; network fees appear as each transaction is built.",
+    handler: (sdk, input) =>
+      sdk.previewRebalance(
+        positionId(input),
+        str(input, "bins").split(",").map((b) => {
+          if (!/^-?\d+$/.test(b.trim())) throw new BadRequest(`"bins" must be integers, got "${b}"`);
+          return Number(b.trim());
+        }),
+      ),
+  },
+  {
+    method: "GET",
+    path: "/compare",
+    summary: "The same swap on this pool and on a flat pool of the same value",
+    params: [
+      { ...PAIR, in: "query" },
+      { name: "side", in: "query", required: true, type: "string", enum: ["buy", "sell"], description: "buy: pay quote for base; sell: pay base for quote." },
+      { name: "amount", in: "query", required: true, type: "string", description: "The input amount, in the asset's smallest unit." },
+    ],
+    returns: "Each pool's output and loss to price impact in bps. The flat pool is a model: constant product, full range, the same total value and fee.",
+    handler: (sdk, input) => sdk.compareFlatPool(pair(input), oneOf(input, "side", ["buy", "sell"] as const), big(input, "amount")!),
+  },
+  {
+    method: "POST",
+    path: "/build/checkout",
+    summary: "Build an unsigned checkout: pay a recipient an exact amount, swapping in the same transaction",
+    params: [],
+    body: {
+      pair: { description: PAIR.description, type: "string", required: true },
+      receive: { description: '"quote" (e.g. pay tUSD) or "base": the asset the recipient gets.', type: "string", required: true },
+      amount: { description: "Exactly what the recipient gets, in the asset's smallest unit.", type: "string", required: true },
+      maxIn: { description: "Refuse if the payer would pay more than this.", type: "string", required: false },
+      recipient: { description: "The recipient's address (bech32 or CIP-30 hex).", type: "string", required: true },
+      ...ADDRESS,
+    },
+    returns: "The exact-output quote (what the payer pays, the fee, the bins used) and the unsigned transaction. The recipient's output holds exactly the amount, plus the minimum ADA a token output needs.",
+    handler: async (sdk, input) => {
+      const receive = oneOf(input, "receive", ["base", "quote"] as const);
+      const q = await sdk.quoteCheckout(pair(input), receive, big(input, "amount")!, big(input, "maxIn", true));
+      if (!q.fillable) throw new BadRequest(q.failure ?? "the checkout cannot be filled", 422);
+      return { quote: q, ...unsigned(await sdk.buildCheckout(q, address(input, "address"), address(input, "recipient"))) };
     },
   },
   {

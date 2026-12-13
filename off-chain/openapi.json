@@ -980,6 +980,380 @@
         }
       }
     },
+    "/events": {
+      "get": {
+        "summary": "Live updates: a server-sent event stream",
+        "operationId": "getEvents",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "text/event-stream. Events: fill (a swap changed bins), bin-change (a deposit, withdrawal or limit order), observation (the price observation was updated), cover-bought, cover-held, cover-closed. Each data line is the event as JSON. The server polls the chain while someone listens (every 20 s by default).",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/webhooks": {
+      "post": {
+        "summary": "Register a webhook for the same events",
+        "operationId": "postWebhooks",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The webhook's id and its secret, returned once. Each POST carries x-bintide-signature: the HMAC-SHA256 of the raw body under the secret, hex. Off unless the server runs with BINTIDE_WEBHOOKS=on; kept in memory only.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The quote cannot be filled; the error says why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "url"
+                ],
+                "properties": {
+                  "url": {
+                    "type": "string",
+                    "description": "The http(s) URL each event is POSTed to."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/webhooks/{id}": {
+      "delete": {
+        "summary": "Remove a webhook",
+        "operationId": "deleteWebhooksId",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The id returned at registration.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{ removed: true } when the webhook existed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/alerts/{owner}": {
+      "get": {
+        "summary": "Alerts for an address's positions",
+        "operationId": "getAlertsOwner",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "description": "A wallet address (bech32 or CIP-30 hex).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "maxExposureBps",
+            "in": "query",
+            "required": false,
+            "description": "Alert when one asset is more than this share of a position's value (default 8000).",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "coverEndingWithinMs",
+            "in": "query",
+            "required": false,
+            "description": "Alert when cover ends within this many ms (default 24 h).",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One alert per condition per position (out of range, exposure over the limit, stale observation, cover held, ending or expired, cover pool near capacity). Never a single score.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/rebalance": {
+      "get": {
+        "summary": "Preview a rebalance into chosen bins, before signing",
+        "operationId": "getRebalance",
+        "parameters": [
+          {
+            "name": "positionId",
+            "in": "query",
+            "required": true,
+            "description": "<pool id>:<owner address>.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "bins",
+            "in": "query",
+            "required": true,
+            "description": "Comma-separated target bin indices.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The bins withdrawn, the swap needed (an exact-output quote with its fee), what goes into each target bin, the number of transactions and the swap cost in quote units. A model of the plan; network fees appear as each transaction is built.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/compare": {
+      "get": {
+        "summary": "The same swap on this pool and on a flat pool of the same value",
+        "operationId": "getCompare",
+        "parameters": [
+          {
+            "name": "pair",
+            "in": "query",
+            "required": true,
+            "description": "The pair as \"<base unit>-<quote unit>\"; ADA is \"lovelace\", a token is its policy id and hex name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "side",
+            "in": "query",
+            "required": true,
+            "description": "buy: pay quote for base; sell: pay base for quote.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "buy",
+                "sell"
+              ]
+            }
+          },
+          {
+            "name": "amount",
+            "in": "query",
+            "required": true,
+            "description": "The input amount, in the asset's smallest unit.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Each pool's output and loss to price impact in bps. The flat pool is a model: constant product, full range, the same total value and fee.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/build/checkout": {
+      "post": {
+        "summary": "Build an unsigned checkout: pay a recipient an exact amount, swapping in the same transaction",
+        "operationId": "postBuildCheckout",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The exact-output quote (what the payer pays, the fee, the bins used) and the unsigned transaction. The recipient's output holds exactly the amount, plus the minimum ADA a token output needs.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The quote cannot be filled; the error says why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "pair",
+                  "receive",
+                  "amount",
+                  "recipient",
+                  "address"
+                ],
+                "properties": {
+                  "pair": {
+                    "type": "string",
+                    "description": "The pair as \"<base unit>-<quote unit>\"; ADA is \"lovelace\", a token is its policy id and hex name."
+                  },
+                  "receive": {
+                    "type": "string",
+                    "description": "\"quote\" (e.g. pay tUSD) or \"base\": the asset the recipient gets."
+                  },
+                  "amount": {
+                    "type": "string",
+                    "description": "Exactly what the recipient gets, in the asset's smallest unit."
+                  },
+                  "maxIn": {
+                    "type": "string",
+                    "description": "Refuse if the payer would pay more than this."
+                  },
+                  "recipient": {
+                    "type": "string",
+                    "description": "The recipient's address (bech32 or CIP-30 hex)."
+                  },
+                  "address": {
+                    "type": "string",
+                    "description": "The wallet address that pays and receives the change (bech32)."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/cover/pool/{pair}": {
       "get": {
         "summary": "The cover pool's solvency",

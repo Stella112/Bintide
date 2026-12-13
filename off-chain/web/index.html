@@ -33,6 +33,7 @@
     <button data-tab="deposit">Deposit &amp; limit order</button>
     <button data-tab="position">Position &amp; cover</button>
     <button data-tab="solvency">Cover pool</button>
+    <button data-tab="checkout">Checkout</button>
   </nav>
 
   <main>
@@ -62,6 +63,9 @@
       <div id="depth" class="depth"></div>
       <div class="legend"><span class="sw ask"></span> base offered (asks) <span class="sw bid"></span> quote offered (bids) <span class="sw active"></span> active bin</div>
       <table id="depth-table"><thead><tr><th>Bin</th><th>Price</th><th>Base</th><th>Quote</th><th>Side</th></tr></thead><tbody></tbody></table>
+      <h2>Live</h2>
+      <p class="note">Fills, bin changes, observation updates and cover policy changes, pushed by the server as it sees them on chain (<code>GET /events</code>; webhooks with signed payloads at <code>POST /webhooks</code>).</p>
+      <ul id="events" class="events"><li class="muted">Waiting for the next change…</li></ul>
     </section>
 
     <!-- Swap -->
@@ -78,6 +82,7 @@
         <button type="submit">Quote</button>
       </form>
       <div id="swap-quote" class="quote"></div>
+      <div id="swap-compare"></div>
     </section>
 
     <!-- Deposit and limit order -->
@@ -115,6 +120,20 @@
         <button type="submit">Run scenarios</button>
       </form>
       <div id="scenarios"></div>
+      <h2>Alerts</h2>
+      <p class="note">One line per condition, never a single score.</p>
+      <form id="alerts-form" class="form small">
+        <label>Exposure limit (% in one asset) <input name="limit" inputmode="numeric" placeholder="80"></label>
+        <button type="submit">Check alerts</button>
+      </form>
+      <div id="alerts"></div>
+      <h2>Rebalance preview</h2>
+      <p class="note">Move the position into the bins you choose. Nothing is signed here: you see what is withdrawn, the swap needed and its fee, and what goes into each bin. A model of the plan; each transaction's network fee shows when it is built.</p>
+      <form id="rebalance-form" class="form small">
+        <label>Target bins <input name="bins" required placeholder="-2,-1,0,1,2"></label>
+        <button type="submit">Preview</button>
+      </form>
+      <div id="rebalance"></div>
       <h2>Buy on-chain parametric cover</h2>
       <p class="note">Pays <code>min(cap, cover % &times; max(0, hold value &minus; redemption value &minus; deductible))</code> in ADA, valued at the TESTNET FIXTURE external price when the policy settles. Your shares are locked in the cover contract until then. The premium is a model, not an actuarial rate.</p>
       <form id="cover-form" class="form">
@@ -125,6 +144,20 @@
         <button type="submit">Quote cover</button>
       </form>
       <div id="cover-quote" class="quote"></div>
+    </section>
+
+    <!-- Checkout: pay an exact amount to a supplier -->
+    <section id="tab-checkout" class="tab">
+      <h2>Pay an invoice in tUSD</h2>
+      <p class="note">Enter the invoice amount and the supplier's address. One transaction swaps your ADA through the bins and pays the supplier exactly that amount; you sign once. tUSD is a <strong>TESTNET FIXTURE</strong>: this shows the swap, the limit and the receipt, not a real dollar payment. Converting to and from naira is outside this build, and its cost is not measured.</p>
+      <form id="checkout-form" class="form">
+        <label>Invoice (tUSD) <input name="amount" required inputmode="decimal" placeholder="4200"></label>
+        <label>Pay at most (ADA) <input name="maxIn" inputmode="decimal" placeholder="optional"></label>
+        <label>Supplier address <input name="recipient" required placeholder="addr_test1…" size="40"></label>
+        <button type="submit">Quote</button>
+      </form>
+      <div id="checkout-quote" class="quote"></div>
+      <div id="receipt"></div>
     </section>
 
     <!-- Cover-pool solvency -->

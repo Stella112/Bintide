@@ -90,6 +90,7 @@ Section references are to `docs/DESIGN.md`.
 | E-7 | Two swaps quoted on one state: the second transaction built from it is rejected by the ledger; the SDK refuses to build from the stale quote, then rebuilds it against the new state and it lands with the quoted output | `e2e_competing_swaps_rebuild` |
 | E-8 | The demo client, importing only the SDK's public entry, discovers its market, reads the odds, quotes, builds and submits a trade, and looks up a position | `e2e_demo_client` |
 | E-9 | Underwrite, buy cover on a position, move the price with a swap, settle; the payout equals the formula computed independently in the test | `e2e_cover_payout` |
+| E-11 | The checkout pays a second address exactly the invoice in one swap; the flat-pool comparison, alerts and rebalance preview answer over HTTP; the lender client values collateral at the fixture price, caps it by depth and liquidates into the bins; the event watcher reports both swaps as fills | `e2e_extensions` |
 | E-10 | The frontend smoke test: deploy the demo with the deployment script, start the server `just frontend` starts, check the page's screens and TESTNET FIXTURE labels, then swap, look up the position, buy cover and settle it through the page's own HTTP calls, signing as a CIP-30 wallet | `e2e_frontend_smoke` |
 
 ## Out of tier 1 scope (see `PROPOSALS.md`)

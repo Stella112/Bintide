@@ -198,3 +198,12 @@ Each design decision or ambiguity, with the options, the recommendation, and its
 
 - **Found while testing:** prices published to the deployer's wallet address were spent by that wallet's next transaction (coin selection), so the external price disappeared.
 - **Decision:** prices are published to the enterprise address of the feed key itself (`feedAddress` in `cover.ts`); only the feed key could spend there, and no wallet does. `just deploy` generates the feed key into `feed-key.pem` (mode 600, gitignored by `*.pem`) when it does not exist; it is a test signing key for the fixture feed, never a wallet key, and is never printed. `just feed [price]` publishes a new price with it.
+
+## D-37 Scope widened to the project description (13 Dec 2026)
+
+- **Decision (the user's):** build what the project description lists beyond tier 1, keeping what works. Off-chain items first, as they leave the deployed contracts unchanged; then contract features as additions beside the current validators.
+- **Live updates:** server-sent events (`GET /events`), not WebSockets: Node has no WebSocket server built in and no dependency is added; SSE pushes the same events over plain HTTP. Webhooks (`POST /webhooks`) sign each payload with HMAC-SHA256 under a secret returned once. They are off unless `BINTIDE_WEBHOOKS=on`, because the server would POST to any URL it is given (a request-forgery risk on a shared host); registrations are kept in memory.
+- **The flat-pool comparison** is a model (constant product, full range, the same value and fee) beside BinTide's executable quote.
+- **Checkout** pays the recipient inside the swap transaction; the pool validators do not see the recipient output. The description's card-gateway fee figures came from search excerpts the team did not open, so the page does not show them (truth rule 2); the naira off-ramp cost is shown as not measured.
+- **The lender client** values collateral at the external price (the TESTNET FIXTURE feed here) and caps lending by the pool's bids within 5%; it never uses the pool's own price alone.
+- **The Aiken helper library** (`on-chain/lib/bintide/interface.ak`) is a library, not a validator: it changes no deployed script hash. `swapped_at_least` trusts bin beacons because only the pool's validators create them and keep them at the pool address.

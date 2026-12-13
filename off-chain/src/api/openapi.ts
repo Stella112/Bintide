@@ -18,7 +18,10 @@ export function openapi() {
         schema: { type: p.type, ...(p.enum ? { enum: p.enum } : {}) },
       })),
       responses: {
-        "200": { description: r.returns, content: { "application/json": { schema: { type: "object" } } } },
+        "200": {
+          description: r.returns,
+          content: r.stream ? { "text/event-stream": { schema: { type: "string" } } } : { "application/json": { schema: { type: "object" } } },
+        },
         "400": { description: "The request is invalid.", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
         ...(r.method === "POST"
           ? {
