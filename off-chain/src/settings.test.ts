@@ -1,9 +1,10 @@
-import { mConStr0, serializeData } from "@meshsdk/core";
+import { mConStr0, mConStr1, serializeData } from "@meshsdk/core";
 import { settingsDatumToData } from "@contracts-library/meshjs";
 import { describe, expect, it } from "vitest";
 
 import {
   decodeSettings,
+  NO_FEE,
   protocolSettingsData,
   type SettingsDeployment,
   settingsRefFor,
@@ -45,7 +46,8 @@ describe("ProtocolSettings off-chain", () => {
     );
     expect(decodeSettings(cbor).state).toEqual({
       paused,
-      pending: { paused: !paused, applyAfter: 1_700_000_000_000 },
+      ...NO_FEE,
+      pending: { paused: !paused, ...NO_FEE, applyAfter: 1_700_000_000_000 },
     });
   });
 
@@ -58,7 +60,21 @@ describe("ProtocolSettings off-chain", () => {
       }),
       "Mesh",
     );
-    expect(decodeSettings(cbor).state).toEqual({ paused: false, pending: null });
+    expect(decodeSettings(cbor).state).toEqual({ paused: false, ...NO_FEE, pending: null });
+  });
+
+  it("round-trips a protocol fee and its treasury (D-39)", () => {
+    const values = { paused: false, protocolFeeBps: 5n, feeTo: { kind: "script" as const, hash: "ab".repeat(28) } };
+    const cbor = serializeData(settingsDatumToData({ current: protocolSettingsData(values), next: null, nextApply: null }), "Mesh");
+    expect(decodeSettings(cbor).state).toEqual({ ...values, pending: null });
+  });
+
+  it("rejects the pre-D-39 shape, a bare pause flag", () => {
+    const cbor = serializeData(
+      settingsDatumToData({ current: mConStr0([mConStr1([])]), next: null, nextApply: null }),
+      "Mesh",
+    );
+    expect(() => decodeSettings(cbor)).toThrow(/not a ProtocolSettings record/);
   });
 
   it("rejects a value that is not a ProtocolSettings record", () => {

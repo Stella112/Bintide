@@ -33,8 +33,9 @@ import { findSettingsUtxo, type ChainAccess, type SettingsRef } from "./contract
 // (../on-chain/aiken.toml). Bump the two together.
 //
 // The protocol's Settings instance, driven through @contracts-library/meshjs
-// (beta). It holds one value, `{ pause_protocol: Bool }`, that BinTide's
-// `pool_spend` and `swap` validators read. Changing it takes two transactions: `propose` writes
+// (beta). It holds one value, `ProtocolSettings { params: { pause_protocol,
+// protocol_fee_bps, fee_to } }` (D-39), that BinTide's `pool_spend` and `swap`
+// validators read. Changing it takes two transactions: `propose` writes
 // the new value as pending, and `apply` makes it current once `applyDelay` ms
 // have passed since the proposal's validity window closed. The library gives
 // each transaction as Mesh `TxBuilder` parts; this module builds them, the same
@@ -71,10 +72,24 @@ export type SettingsDeployment = {
   applyDelay: number;
 };
 
-/** The current value and any pending proposal. */
-export type SettingsState = {
+/** A payment credential: a key hash or a script hash. */
+export type FeeCredential = { kind: "key" | "script"; hash: string };
+
+/** The protocol's settings (D-39). */
+export type ProtocolValues = {
   paused: boolean;
-  pending: { paused: boolean; applyAfter: number } | null;
+  /** Protocol fee on each swap's input, in bps (the validators cap it at 100). */
+  protocolFeeBps: bigint;
+  /** Who receives the protocol fee: the treasury. */
+  feeTo: FeeCredential;
+};
+
+/** No protocol fee; `feeTo` is then never paid, so it is a zero key hash. */
+export const NO_FEE: Omit<ProtocolValues, "paused"> = { protocolFeeBps: 0n, feeTo: { kind: "key", hash: "00".repeat(28) } };
+
+/** The current value and any pending proposal. */
+export type SettingsState = ProtocolValues & {
+  pending: (ProtocolValues & { applyAfter: number }) | null;
 };
 
 /** The contracts-library parameters of a deployment. */
@@ -111,17 +126,23 @@ export function settingsRefFor(
 }
 
 /**
- * `ProtocolSettings { pause_protocol }` as Plutus data: `Constr 0 [Bool]`,
- * where `False` is `Constr 0 []` and `True` is `Constr 1 []`.
+ * `ProtocolSettings { params: Params { pause_protocol, protocol_fee_bps,
+ * fee_to } }` as Plutus data: `Constr 0 [Constr 0 [Bool, Int, Credential]]`,
+ * where `False` is `Constr 0 []`, `True` is `Constr 1 []`, a key credential
+ * `Constr 0 [hash]` and a script credential `Constr 1 [hash]`. A bare boolean
+ * means that pause flag with no protocol fee.
  */
-export function protocolSettingsData(paused: boolean): Data {
-  return mConStr0([paused ? mConStr1([]) : mConStr0([])]);
+export function protocolSettingsData(v: boolean | ProtocolValues): Data {
+  const p: ProtocolValues = typeof v === "boolean" ? { paused: v, ...NO_FEE } : v;
+  const cred = p.feeTo.kind === "key" ? mConStr0([p.feeTo.hash]) : mConStr1([p.feeTo.hash]);
+  return mConStr0([mConStr0([p.paused ? mConStr1([]) : mConStr0([]), p.protocolFeeBps, cred])]);
 }
 
 type PlutusJson = {
   constructor?: number | bigint;
   fields?: PlutusJson[];
   int?: number | bigint;
+  bytes?: string;
 };
 
 /**
@@ -133,12 +154,26 @@ function constrIndex(value: PlutusJson | undefined): number | null {
   return typeof index === "number" || typeof index === "bigint" ? Number(index) : null;
 }
 
-function decodePaused(value: PlutusJson | undefined): boolean {
-  const flag = constrIndex(value?.fields?.[0]);
-  if (constrIndex(value) !== 0 || (flag !== 0 && flag !== 1)) {
+function decodeValues(value: PlutusJson | undefined): ProtocolValues {
+  const params = value?.fields?.[0];
+  const [flagData, fee, cred] = params?.fields ?? [];
+  const flag = constrIndex(flagData);
+  const credKind = constrIndex(cred);
+  if (
+    constrIndex(value) !== 0 ||
+    constrIndex(params) !== 0 ||
+    (flag !== 0 && flag !== 1) ||
+    fee?.int === undefined ||
+    (credKind !== 0 && credKind !== 1) ||
+    typeof cred?.fields?.[0]?.bytes !== "string"
+  ) {
     throw new Error("Settings value is not a ProtocolSettings record");
   }
-  return flag === 1;
+  return {
+    paused: flag === 1,
+    protocolFeeBps: BigInt(fee.int),
+    feeTo: { kind: credKind === 0 ? "key" : "script", hash: cred.fields[0].bytes },
+  };
 }
 
 /** Plutus `Option`: `Constr 0 [x]` is Some(x), `Constr 1 []` is None. */
@@ -153,18 +188,19 @@ export function decodeSettings(datumCbor: string): {
 } {
   const json = deserializeDatum<PlutusJson>(datumCbor);
   const [current, next, nextApply] = json.fields ?? [];
-  const paused = decodePaused(current);
+  const values = decodeValues(current);
   const nextValue = decodeOption(next);
   const nextApplyValue = decodeOption(nextApply);
   const pending =
     nextValue && nextApplyValue?.int !== undefined
-      ? { paused: decodePaused(nextValue), applyAfter: Number(nextApplyValue.int) }
+      ? { ...decodeValues(nextValue), applyAfter: Number(nextApplyValue.int) }
       : null;
+  const { applyAfter: _a, ...pendingValues } = pending ?? { applyAfter: 0 };
   return {
-    state: { paused, pending },
+    state: { ...values, pending },
     datum: {
-      current: protocolSettingsData(paused),
-      next: pending ? protocolSettingsData(pending.paused) : null,
+      current: protocolSettingsData(values),
+      next: pending ? protocolSettingsData(pendingValues as ProtocolValues) : null,
       nextApply: pending ? pending.applyAfter : null,
     },
   };
@@ -201,7 +237,7 @@ export type SettingsInput = {
  * deployment to persist once it is submitted.
  */
 export async function launchSettings(
-  input: SettingsInput & { applyDelay?: number; paused?: boolean },
+  input: SettingsInput & { applyDelay?: number; paused?: boolean; protocolFeeBps?: bigint; feeTo?: FeeCredential },
 ): Promise<{ built: BuiltTx; deployment: SettingsDeployment }> {
   const builder = new TxBuilder({ network: input.network, provider: input.provider });
   const { utxos, changeAddress } = await builder.readPayer(input.wallet);
@@ -219,7 +255,11 @@ export async function launchSettings(
     script: settingsScriptFor(deployment),
     seedUtxo: toMeshUtxo(seed),
     datum: {
-      current: protocolSettingsData(input.paused ?? false),
+      current: protocolSettingsData({
+        paused: input.paused ?? false,
+        protocolFeeBps: input.protocolFeeBps ?? 0n,
+        feeTo: input.feeTo ?? (input.protocolFeeBps ? { kind: "key", hash: authKeyHash } : NO_FEE.feeTo),
+      }),
       next: null,
       nextApply: null,
     },
@@ -270,6 +310,19 @@ export class ProtocolSettings {
     paused: boolean,
     now?: number,
   ): Promise<{ built: BuiltTx; applyAfter: number }> {
+    const { pending: _p, ...current } = await this.read();
+    return this.propose({ ...current, paused }, now);
+  }
+
+  /**
+   * Build the transaction that proposes new settings (the pause flag, the
+   * protocol fee and its treasury), valid from `now` (default: the chain's).
+   * Returns the built, UNSIGNED transaction and the earliest apply time.
+   */
+  async propose(
+    values: ProtocolValues,
+    now?: number,
+  ): Promise<{ built: BuiltTx; applyAfter: number }> {
     const validFrom = now ?? (await chainTime(this.input.provider));
     const { utxo, datum } = await this.fetch();
     const timing = {
@@ -282,7 +335,7 @@ export class ProtocolSettings {
       script: settingsScriptFor(this.deployment),
       settingsUtxo: utxo,
       datum,
-      newValue: protocolSettingsData(paused),
+      newValue: protocolSettingsData(values),
       proposeAuth: { kind: "key", hash: this.deployment.authKeyHash },
     });
     const built = await this.builder.build(parts, { payer: this.input.wallet });

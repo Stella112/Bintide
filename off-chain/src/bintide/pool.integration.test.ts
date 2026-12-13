@@ -1,7 +1,8 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 
 import { config as loadDotenv } from "dotenv";
 import {
+  deserializeAddress,
   mint,
   MeshWallet,
   resolveNativeScriptHash,
@@ -18,7 +19,7 @@ import { hasBundledBlueprint } from "../contract.js";
 import { resolveNetwork, waitForTx, waitUntil } from "../node.js";
 import { launchSettings, ProtocolSettings } from "../settings.js";
 import { ladderPrice, maxOutFor, minInFor, shareName } from "./math.js";
-import { ADA, amountOf, BinTidePool, quoteSwap, type PoolConfig } from "./pool.js";
+import { ADA, amountOf, BinTidePool, feeAddress, quoteSwap, type PoolConfig } from "./pool.js";
 import { BinTideObservation, DEMO_OBSERVATION, twap } from "./observation.js";
 import { BinTide, pairKey, StaleQuoteError, type PoolRecord } from "./sdk.js";
 import { createApiServer } from "../api/server.js";
@@ -107,7 +108,7 @@ async function topup(provider: YaciProvider, address: string, ada: string, tries
 }
 
 /** A funded wallet, a Settings instance, tUSD and a pool with its reference scripts deployed. */
-async function setup() {
+async function setup(opts: { protocolFeeBps?: bigint; treasuryKey?: string; stake?: boolean } = {}) {
   const provider = new YaciProvider(indexerUrl, adminUrl);
   const brewed = MeshWallet.brew();
   const words = Array.isArray(brewed) ? brewed : String(brewed).split(" ");
@@ -136,7 +137,13 @@ async function setup() {
   };
 
   // Settings, unpaused.
-  const launch = await launchSettings({ provider, wallet, network, applyDelay: 0 });
+  const launch = await launchSettings({
+    provider,
+    wallet,
+    network,
+    applyDelay: 0,
+    ...(opts.protocolFeeBps ? { protocolFeeBps: opts.protocolFeeBps, feeTo: { kind: "key" as const, hash: opts.treasuryKey! } } : {}),
+  });
   await submit(launch.built);
   const settings = new ProtocolSettings({ provider, wallet, network, deployment: launch.deployment });
 
@@ -155,9 +162,11 @@ async function setup() {
   // The pool. The seed is any wallet UTxO; the scripts are derived from it.
   const seedUtxo = (await provider.fetchAddressUTxOs(address)).find((u) => amountOf(u, "lovelace") > 1_000_000_000n)!;
   const seed = { txHash: seedUtxo.input.txHash, outputIndex: seedUtxo.input.outputIndex };
-  const draft = new BinTidePool({ provider, network, wallet }, { seed, settings: settings.ref });
+  const stake = opts.stake ? { operator: resolvePaymentKeyHash(address) } : undefined;
+  const draft = new BinTidePool({ provider, network, wallet }, { seed, settings: settings.ref, stake });
   const deployHash = await submit(await draft.deployScripts());
-  const deployed = await provider.fetchUTxOs(deployHash);
+  const stakeHashTx = stake ? await submit(await draft.deployStakeScript()) : undefined;
+  const deployed = [...(await provider.fetchUTxOs(deployHash)), ...(stakeHashTx ? await provider.fetchUTxOs(stakeHashTx) : [])];
   const byHash = (h: string) => {
     const u = deployed.find((o: UTxO) => o.output.scriptHash === h);
     if (!u) throw new Error(`reference script ${h} not in deploy tx`);
@@ -169,7 +178,13 @@ async function setup() {
     {
       seed,
       settings: settings.ref,
-      refScripts: { policy: byHash(s.poolId), spend: byHash(s.spendHash), swap: byHash(s.swapHash) },
+      refScripts: {
+        policy: byHash(s.poolId),
+        spend: byHash(s.spendHash),
+        swap: byHash(s.swapHash),
+        ...(s.stakeHash ? { stake: byHash(s.stakeHash) } : {}),
+      },
+      stake,
     },
   );
   return { provider, network, wallet, address, submit, pool, settings, tusd, tusdPolicy, tusdName };
@@ -1099,4 +1114,136 @@ const DEMO_MAX_BINS = 20;
       server.close();
     }
   }, 1_500_000);
+
+  // INVARIANTS E-12 (e2e_protocol_fee_and_staking, D-39, D-40): Settings
+  // with a 30 bps protocol fee to a treasury key, and a staked pool. The bins
+  // live at the staked address; the stake script is registered and delegated
+  // to the devnet's stake pool; both swap directions pay the treasury exactly
+  // the protocol fee; a sweep with no rewards yet is refused.
+  it("e2e_protocol_fee_and_staking: swaps pay the treasury; bins are staked and delegated", async () => {
+    const treasury = new MeshWallet({ networkId: 0, key: { type: "mnemonic", words: MeshWallet.brew() as string[] } });
+    await treasury.init();
+    const treasuryAddress = await treasury.getChangeAddress();
+    const treasuryKey = resolvePaymentKeyHash(treasuryAddress);
+    const { provider, submit, pool, tusd, tusdPolicy, tusdName } = await setup({ protocolFeeBps: 30n, treasuryKey, stake: true });
+    const config: PoolConfig = {
+      base: ADA,
+      quote: { policy: tusdPolicy, name: tusdName },
+      basePriceNum: 400_000_000_000n,
+      stepBps: 50n,
+      feeBps: 30n,
+      minIndex: -200,
+      maxIndex: 200,
+      minFirstDeposit: 1_000_000n * 1_000_000_000_000n,
+      lockedShares: 1_000n,
+      maxBinsPerSwap: DEMO_MAX_BINS,
+      binRent: 2_000_000n,
+    };
+    await submit(await pool.createPool(config, 0));
+    for (const i of [-1, 0, 1, 2]) await submit(await pool.addBin(i));
+
+    // P-10: every bin carries the pool's stake script; the pool state does not.
+    const stakeHash = pool.scripts.stakeHash!;
+    expect(pool.binAddress).not.toBe(pool.address);
+    expect(deserializeAddress(pool.binAddress).stakeScriptCredentialHash).toBe(stakeHash);
+    expect(deserializeAddress(pool.address).stakeScriptCredentialHash).toBe("");
+    const bins = await pool.bins();
+    expect(bins.map((b) => b.index)).toEqual([-1, 0, 1, 2]);
+    for (const b of bins) expect(b.utxo.output.address).toBe(pool.binAddress);
+
+    // Delegate to the devnet's stake pool (its genesis pool), signed by the operator.
+    const genesis = `${process.env.HOME}/.yaci-cli/local-clusters/default/node/genesis/shelley-genesis.json`;
+    const devPool = existsSync(genesis) ? Object.keys(JSON.parse(readFileSync(genesis, "utf8")).staking?.pools ?? {})[0] : undefined;
+    if (devPool) {
+      const delegated = await submit(await pool.delegate(devPool));
+      console.log(`[staking] stake ${pool.rewardAddress} delegated to ${devPool} (${delegated})`);
+    } else {
+      console.log("[staking] devnet genesis not readable here: delegation not exercised");
+    }
+
+    for (const i of [0, 1, 2]) await submit(await pool.deposit(i, 10_000_000n, 0n));
+    await submit(await pool.deposit(-1, 0n, 4_000_000n));
+
+    // BuyBase, 10 tUSD into the bins: the treasury is owed ceil(10_000_000 * 30 / 10_000) = 30_000 tUSD.
+    const buy = await pool.quote(true, 10_000_000n);
+    expect(buy.quote.legs.reduce((a, l) => a + l.dIn, 0n)).toBe(10_000_000n);
+    expect((await pool.protocolFee(buy.quote)).amount).toBe(30_000n);
+    await submit(await pool.buildSwap(buy.pool, buy.quote));
+    // The fee goes to the treasury key's enterprise address: the contract
+    // checks the payment credential only (S-9).
+    const treasuryAt = feeAddress({ kind: "key", hash: treasuryKey }, 0);
+    const atTreasury = async (unit: string) =>
+      (await provider.fetchAddressUTxOs(treasuryAt)).reduce((a, u) => a + amountOf(u, unit), 0n);
+    expect(await atTreasury(tusd)).toBe(30_000n);
+
+    // SellBase, 5 ADA in: owed ceil(5_000_000 * 30 / 10_000) = 15_000 lovelace,
+    // in an output of at least 1 ADA (its minimum).
+    const sell = await pool.quote(false, 5_000_000n);
+    expect((await pool.protocolFee(sell.quote)).amount).toBe(15_000n);
+    const before = await atTreasury("lovelace");
+    await submit(await pool.buildSwap(sell.pool, sell.quote));
+    expect((await atTreasury("lovelace")) - before).toBe(1_000_000n);
+
+    // K-2: nothing to sweep yet.
+    await expect(pool.sweep()).rejects.toThrow(/no rewards/);
+    const info = await pool.stakeInfo();
+    console.log(`[staking] ${JSON.stringify(info, (_k, v) => (typeof v === "bigint" ? v.toString() : v))}`);
+  }, 900_000);
+
+  // INVARIANTS E-13 (e2e_staking_rewards, D-40), long: runs only with
+  // BINTIDE_LONG_E2E=1. Delegated stake earns its first devnet rewards about
+  // three 10-minute epochs later; this waits for them (up to 60 minutes),
+  // sweeps them and checks every bin at or above the active bin got its ADA
+  // share and the bins got the whole reward.
+  (process.env.BINTIDE_LONG_E2E === "1" ? it : it.skip)(
+    "e2e_staking_rewards: delegated bins earn rewards and the sweep splits them by ADA",
+    async () => {
+      const { submit, pool, tusdPolicy, tusdName } = await setup({ stake: true });
+      const config: PoolConfig = {
+        base: ADA,
+        quote: { policy: tusdPolicy, name: tusdName },
+        basePriceNum: 400_000_000_000n,
+        stepBps: 50n,
+        feeBps: 30n,
+        minIndex: -200,
+        maxIndex: 200,
+        minFirstDeposit: 1_000_000n * 1_000_000_000_000n,
+        lockedShares: 1_000n,
+        maxBinsPerSwap: DEMO_MAX_BINS,
+        binRent: 2_000_000n,
+      };
+      await submit(await pool.createPool(config, 0));
+      for (const i of [-1, 0, 1, 2]) await submit(await pool.addBin(i));
+      for (const [i, ada] of [[0, 1_000_000_000n], [1, 3_000_000_000n], [2, 2_000_000_000n]] as const) {
+        await submit(await pool.deposit(i, ada, 0n));
+      }
+      await submit(await pool.deposit(-1, 0n, 4_000_000n));
+      const genesis = `${process.env.HOME}/.yaci-cli/local-clusters/default/node/genesis/shelley-genesis.json`;
+      const devPool = Object.keys(JSON.parse(readFileSync(genesis, "utf8")).staking.pools)[0]!;
+      await submit(await pool.delegate(devPool));
+
+      let rewards = 0n;
+      for (let i = 0; i < 120 && rewards === 0n; i++) {
+        await wait(30_000);
+        rewards = (await pool.stakeInfo())!.rewards;
+      }
+      console.log(`[staking] rewards ${rewards}`);
+      expect(rewards > 0n).toBe(true);
+      const before = await pool.bins();
+      const swept = await pool.sweep();
+      await submit(swept.built);
+      const after = await pool.bins();
+      const ada = before.filter((b) => b.index >= 0).reduce((a, b) => a + b.x, 0n);
+      let total = 0n;
+      for (const b of before.filter((x) => x.index >= 0)) {
+        const gain = after.find((a) => a.index === b.index)!.x - b.x;
+        expect(gain >= (swept.reward * b.x) / ada).toBe(true);
+        total += gain;
+      }
+      expect(total).toBe(swept.reward);
+      expect(after.find((a) => a.index === -1)!.x).toBe(0n);
+      console.log(`[staking] swept ${swept.reward}: ${JSON.stringify(swept.gains, (_k, v) => (typeof v === "bigint" ? v.toString() : v))}`);
+    },
+    5_400_000,
+  );
 });

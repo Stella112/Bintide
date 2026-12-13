@@ -79,6 +79,9 @@ pub type SpendRedeemer {
   Deposit { out_ix: Int }
   /// Bin only: burn shares and take liquidity out. Always allowed.
   Withdraw { out_ix: Int }
+  /// Bin only: staking rewards swept in (D-40); the `stake` script, which
+  /// must run, decides how much each bin gets.
+  Sweep { out_ix: Int }
 }
 
 /// Which way a swap moves the price.

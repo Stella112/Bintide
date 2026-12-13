@@ -16,7 +16,8 @@ Section references are to `docs/DESIGN.md`.
 | P-6 | Pool configuration fields never change after creation; `bins` bits are only ever set, never cleared. | `pool_spend` (pool state), `swap` | `pool_state_config_change_rejected`, `pool_state_bit_clear_rejected` |
 | P-7 | Each continuing output records `prev_input = Some(own input reference)`. One output never settles two inputs, and two inputs never share one output. | `pool_spend`, `swap` | `double_satisfaction_two_bins_one_output_rejected`, `double_satisfaction_wrong_prev_input_rejected` |
 | P-8 | The pool-state UTxO can be spent only for a swap (validated by `swap`) or a bin creation. | `pool_spend` | `pool_state_spend_other_redeemer_rejected` |
-| P-9 | No UTxO of the pool has a stake credential, and none can acquire or change one. | `pool_policy` (creation), `pool_spend`, `swap` (address equality) | `stake_credential_cannot_be_redirected`, `create_pool_with_stake_credential_rejected` |
+| P-9 | The pool state has no stake credential; no UTxO of the pool can acquire or change one after creation. | `pool_policy` (creation), `pool_spend`, `swap` (address equality) | `stake_credential_cannot_be_redirected`, `create_pool_with_stake_credential_rejected` |
+| P-10 | (D-40) A new bin's address is fixed by `pool_spend`'s parameters: the pool state's payment credential, with the pool's `stake` script as stake credential for a staked pool and none otherwise. Nobody, the pool creator included, chooses it. | `pool_spend` (AddBin) | `staked_pool_bin_at_staked_address_accepted`, `staked_pool_bin_without_stake_credential_rejected`, `staked_pool_bin_with_someone_elses_stake_rejected`, `unstaked_pool_bin_at_staked_address_rejected` |
 
 ## Swaps
 
@@ -30,6 +31,7 @@ Section references are to `docs/DESIGN.md`.
 | S-6 | A bin's value changes only in base and quote during a swap; min-UTxO `bin_rent` is never paid out. | `swap` | `swap_takes_bin_rent_rejected`, `swap_changes_other_asset_rejected` |
 | S-7 | Zero amounts, one-unit amounts and the largest amounts neither pass wrongly nor divide by zero. | `swap`, `pool_spend` | `swap_zero_amount_rejected`, property tests `swap_never_loses_value`, `swap_minimum_payment_is_exact` |
 | S-8 | Swaps are refused while Settings `pause_protocol = True`. | `swap` | `swap_while_paused_rejected` |
+| S-9 | (D-39) A swap pays the treasury (outputs whose payment credential is Settings' `fee_to`) at least `ceil(paid_in * rate / 10000)` of the input asset, where `paid_in` is what the bins received and `rate` is Settings' `protocol_fee_bps` kept within 0 to 100 (1%). With a rate of 0 nothing is required. | `swap` | `protocol_fee_paid_exactly_accepted`, `protocol_fee_short_by_one_rejected`, `protocol_fee_missing_rejected`, `protocol_fee_to_another_key_rejected`, `protocol_fee_in_the_wrong_asset_rejected`, `protocol_fee_split_over_outputs_accepted`, `protocol_fee_rate_capped_at_one_percent`, `protocol_fee_sell_side_in_lovelace_accepted`, `protocol_fee_sell_side_short_rejected`, `protocol_fee_zero_rate_needs_nothing` |
 
 ## Shares, deposits, withdrawals
 
@@ -42,6 +44,12 @@ Section references are to `docs/DESIGN.md`.
 | H-5 | Side rule: above `active_index` only base may be deposited, below only quote, at the active bin either. | `pool_spend` (pool state as reference input) | `deposit_wrong_side_rejected`, `limit_order_deposit_above_active_accepted` |
 | H-6 | Withdrawals never read Settings, so a pause can never block one. | `pool_spend` | `withdraw_while_paused_accepted` |
 | H-7 | Deposits and bin creation are refused while paused. | `pool_spend`, `pool_policy` | `deposit_while_paused_rejected`, `create_bin_while_paused_rejected` |
+| H-8 | (D-40) A sweep only adds lovelace to a bin (same address, same datum but `prev_input`, every other asset unchanged), and only while the pool's `stake` script runs. | `pool_spend` (Sweep) | `sweep_adds_lovelace_accepted`, `sweep_without_the_stake_script_rejected`, `sweep_taking_lovelace_out_rejected`, `sweep_changing_tusd_rejected`, `sweep_changing_shares_rejected`, `sweep_moving_the_bin_rejected`, `sweep_on_an_unstaked_pool_rejected` |
+| K-1 | (D-40) Only a pool whose base asset is ADA sweeps rewards. | `stake` | `sweep_of_a_non_ada_pool_rejected` |
+| K-2 | A sweep moves a positive reward into bins that hold ADA. | `stake` | `sweep_of_nothing_rejected` |
+| K-3 | A sweep includes every existing bin at or above the active bin, and only those (bins below hold only the quote asset). | `stake` | `sweep_leaving_out_a_bin_rejected`, `sweep_into_a_bin_below_active_rejected` |
+| K-4 | The bins get the whole reward, each at least `reward * its ADA / all their ADA` (rounded down; the remainder to any of them). | `stake` | `sweep_by_ada_share_accepted`, `sweep_leftover_to_another_bin_accepted`, `sweep_unfair_split_rejected`, `sweep_keeps_part_of_the_reward_rejected` |
+| K-5 | Anyone may register the stake credential; delegating, vote delegation and deregistering need the operator's signature. No certificate moves a bin's ADA. | `stake` | `register_by_anyone_accepted`, `delegate_without_operator_rejected`, `delegate_by_operator_accepted`, `deregister_without_operator_rejected` |
 
 ## Price observation (phase 4, DESIGN §11; approved 2026-12-12)
 
@@ -92,6 +100,8 @@ Section references are to `docs/DESIGN.md`.
 | E-7 | Two swaps quoted on one state: the second transaction built from it is rejected by the ledger; the SDK refuses to build from the stale quote, then rebuilds it against the new state and it lands with the quoted output | `e2e_competing_swaps_rebuild` |
 | E-8 | The demo client, importing only the SDK's public entry, discovers its market, reads the odds, quotes, builds and submits a trade, and looks up a position | `e2e_demo_client` |
 | E-9 | Underwrite, buy cover on a position, move the price with a swap, settle; the payout equals the formula computed independently in the test, and (D-38) it vests to the owner at the contracts library's vesting script, the schedule releasing exactly the payout over one day | `e2e_cover_payout` |
+| E-12 | Settings with a 30 bps protocol fee to a treasury key and a staked pool: bins at the staked address, stake script registered and delegated to the devnet's stake pool; a buy pays the treasury exactly 30_000 tUSD and a sell 15_000 lovelace (in a 1 ADA output); a sweep with no rewards is refused | `e2e_protocol_fee_and_staking` |
+| E-13 | Long (`BINTIDE_LONG_E2E=1`): delegated bins earn devnet rewards; the sweep gives every bin at or above the active bin at least its ADA share and the bins the whole reward | `e2e_staking_rewards` |
 | E-11 | The checkout pays a second address exactly the invoice in one swap; the flat-pool comparison, alerts and rebalance preview answer over HTTP; the lender client values collateral at the fixture price, caps it by depth and liquidates into the bins; the event watcher reports both swaps as fills | `e2e_extensions` |
 | E-10 | The frontend smoke test: deploy the demo with the deployment script, start the server `just frontend` starts, check the page's screens and TESTNET FIXTURE labels, then swap, look up the position, buy cover and settle it through the page's own HTTP calls, signing as a CIP-30 wallet | `e2e_frontend_smoke` |
 

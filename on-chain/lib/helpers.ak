@@ -4,7 +4,8 @@ use cardano/transaction.{
   InlineDatum, Input, NoDatum, Output, OutputReference, Transaction,
 }
 use contracts_library/settings/types.{SettingsDatum}
-use protocol_settings.{ProtocolSettings}
+use cardano/address.{VerificationKey}
+use protocol_settings.{Params, ProtocolSettings}
 
 pub const test_token_name = "hello world"
 
@@ -41,7 +42,23 @@ pub fn mock_input(output_reference: OutputReference) -> Input {
 /// The Settings UTxO as a reference input: the settings NFT plus ADA, with
 /// `pause_protocol` as the current value.
 pub fn mock_settings_input(pause_protocol: Bool) -> Input {
-  let current: Data = ProtocolSettings { pause_protocol }
+  mock_settings_with_fee(pause_protocol, 0)
+}
+
+/// The treasury key the test settings name as `fee_to`.
+pub const test_treasury_key =
+  #"7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e"
+
+/// The Settings UTxO with a protocol fee of `fee_bps` to `test_treasury_key`.
+pub fn mock_settings_with_fee(pause_protocol: Bool, fee_bps: Int) -> Input {
+  let current: Data =
+    ProtocolSettings {
+      params: Params {
+        pause_protocol,
+        protocol_fee_bps: fee_bps,
+        fee_to: VerificationKey(test_treasury_key),
+      },
+    }
   Input {
     output_reference: mock_output_reference(9),
     output: Output {

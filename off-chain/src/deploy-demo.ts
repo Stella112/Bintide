@@ -40,6 +40,10 @@ export type DeployContext = {
   feedKey: FeedKey;
   /** Cover grace period in ms (DESIGN §13: 24 h; 1 h on a devnet). */
   graceMs: bigint;
+  /** D-40: the stake pool (bech32 id or key hash) the ADA/tUSD bins delegate to; left out, they are registered but not delegated. */
+  stakePool?: string;
+  /** D-39: protocol fee in bps (default 5), paid to this wallet's key as treasury. */
+  protocolFeeBps?: bigint;
   log?: (line: string) => void;
 };
 
@@ -55,9 +59,14 @@ export type Deployment = {
     name: string;
     poolId: string;
     address: string;
+    /** D-40: where the bins live (with the stake script for a staked pool). */
+    binAddress?: string;
+    stakeScriptHash?: string;
+    rewardAddress?: string;
+    stakePool?: string;
     swapScriptHash: string;
     seed: OutRef;
-    refScripts: { policy: OutRef; spend: OutRef; swap: OutRef };
+    refScripts: { policy: OutRef; spend: OutRef; swap: OutRef; stake?: OutRef };
     txs: Record<string, string>;
     observation?: { scriptHash: string; address: string; createTx: string };
     cover?: { scriptHash: string; address: string; feedKey: string; feedAddress: string; createTx: string; depositTx: string; feedTx: string };
@@ -95,19 +104,28 @@ async function splitWallet(ctx: DeployContext): Promise<string | undefined> {
   return ctx.submit(await builder.build(parts, { payer: ctx.wallet }));
 }
 
-async function deployPool(ctx: DeployContext, settingsRef: PoolRecord["settings"]) {
+async function deployPool(ctx: DeployContext, settingsRef: PoolRecord["settings"], stake?: { operator: string }) {
   const seed = ref(await seedUtxo(ctx));
-  const draft = new BinTidePool({ provider: ctx.provider, network: ctx.network, wallet: ctx.wallet }, { seed, settings: settingsRef });
+  const draft = new BinTidePool({ provider: ctx.provider, network: ctx.network, wallet: ctx.wallet }, { seed, settings: settingsRef, stake });
   const deployTx = await ctx.submit(await draft.deployScripts());
-  const deployed = await ctx.provider.fetchUTxOs(deployTx);
+  const stakeTx = stake ? await ctx.submit(await draft.deployStakeScript()) : undefined;
+  const deployed = [
+    ...(await ctx.provider.fetchUTxOs(deployTx)),
+    ...(stakeTx ? await ctx.provider.fetchUTxOs(stakeTx) : []),
+  ];
   const byHash = (h: string) => {
     const u = deployed.find((o) => o.output.scriptHash === h);
     if (!u) throw new Error(`reference script ${h} not in ${deployTx}`);
     return ref(u);
   };
   const s = draft.scripts;
-  const refScripts = { policy: byHash(s.poolId), spend: byHash(s.spendHash), swap: byHash(s.swapHash) };
-  const pool = new BinTidePool({ provider: ctx.provider, network: ctx.network, wallet: ctx.wallet }, { seed, settings: settingsRef, refScripts });
+  const refScripts = {
+    policy: byHash(s.poolId),
+    spend: byHash(s.spendHash),
+    swap: byHash(s.swapHash),
+    ...(s.stakeHash ? { stake: byHash(s.stakeHash) } : {}),
+  };
+  const pool = new BinTidePool({ provider: ctx.provider, network: ctx.network, wallet: ctx.wallet }, { seed, settings: settingsRef, refScripts, stake });
   return { pool, seed, refScripts, deployTx };
 }
 
@@ -118,8 +136,11 @@ export async function deployDemo(ctx: DeployContext, networkName: string): Promi
   const splitTx = await splitWallet(ctx);
   if (splitTx) log(`split the wallet into 7 UTxOs (${splitTx})`);
 
-  // Settings (pause flag), unpaused, owned by this wallet's key.
-  const launch = await launchSettings({ ...wb, applyDelay: 0 });
+  // Settings, unpaused, owned by this wallet's key; D-39: a protocol fee
+  // (default 5 bps) to this wallet's key as the treasury.
+  const protocolFeeBps = ctx.protocolFeeBps ?? 5n;
+  const treasuryKey = resolvePaymentKeyHash(ctx.address);
+  const launch = await launchSettings({ ...wb, applyDelay: 0, protocolFeeBps, feeTo: { kind: "key", hash: treasuryKey } });
   const launchTx = await ctx.submit(launch.built);
   const settingsRef = new ProtocolSettings({ ...wb, deployment: launch.deployment }).ref;
   log(`settings ${settingsRef.address} (${launchTx})`);
@@ -151,7 +172,9 @@ export async function deployDemo(ctx: DeployContext, networkName: string): Promi
 
   // ---- ADA/tUSD: bins -5..5, ADA above the price, tUSD below.
   {
-    const { pool, seed, refScripts, deployTx } = await deployPool(ctx, settingsRef);
+    // D-40: the ADA/tUSD bins stake; this wallet's key chooses the stake pool.
+    const stake = { operator: resolvePaymentKeyHash(ctx.address) };
+    const { pool, seed, refScripts, deployTx } = await deployPool(ctx, settingsRef, stake);
     const config: PoolConfig = {
       base: ADA,
       quote: tusd,
@@ -167,6 +190,10 @@ export async function deployDemo(ctx: DeployContext, networkName: string): Promi
     };
     const txs: Record<string, string> = { deployScripts: deployTx };
     txs.createPool = await ctx.submit(await pool.createPool(config, 0));
+    if (ctx.stakePool) {
+      txs.delegate = await ctx.submit(await pool.delegate(ctx.stakePool));
+      log(`ADA/tUSD bins delegated to ${ctx.stakePool} (${txs.delegate})`);
+    }
     for (const i of [-5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5]) txs[`addBin${i}`] = await ctx.submit(await pool.addBin(i));
     for (const i of [0, 1, 2, 3, 4, 5]) txs[`deposit${i}`] = await ctx.submit(await pool.deposit(i, 20_000_000n, 0n));
     for (const i of [-5, -4, -3, -2, -1]) txs[`deposit${i}`] = await ctx.submit(await pool.deposit(i, 0n, 8_000_000n));
@@ -199,6 +226,7 @@ export async function deployDemo(ctx: DeployContext, networkName: string): Promi
       seed,
       settings: settingsRef,
       refScripts,
+      stake,
       observation: obsParams,
       cover: {
         seed: coverSeed,
@@ -212,6 +240,10 @@ export async function deployDemo(ctx: DeployContext, networkName: string): Promi
       name: "ADA/tUSD",
       poolId: pool.poolId,
       address: pool.address,
+      binAddress: pool.binAddress,
+      stakeScriptHash: pool.scripts.stakeHash,
+      rewardAddress: pool.rewardAddress,
+      stakePool: ctx.stakePool,
       swapScriptHash: pool.scripts.swapHash,
       seed,
       refScripts,

@@ -1,3 +1,4 @@
+use cardano/address.{Credential}
 use cardano/assets.{AssetName, PolicyId}
 use cardano/transaction.{Transaction}
 use contracts_library/settings/utils.{get_settings_datum}
@@ -21,7 +22,34 @@ use contracts_library/settings/utils.{get_settings_datum}
 /// them in that single field (e.g. `ProtocolSettings { params: Params }`), or
 /// build your own Settings validator with contracts-library-aiken.
 pub type ProtocolSettings {
+  params: Params,
+}
+
+/// The settings themselves (D-39), inside the single field above.
+pub type Params {
+  /// While True, swaps, deposits and new bins are refused; withdrawals never.
   pause_protocol: Bool,
+  /// Protocol fee on each swap's input, in basis points; capped on chain at
+  /// `max_protocol_fee_bps` whatever Settings says.
+  protocol_fee_bps: Int,
+  /// Who receives the protocol fee (the treasury): outputs whose payment
+  /// credential is this.
+  fee_to: Credential,
+}
+
+/// The protocol fee can never exceed 1% of a swap's input, whatever Settings
+/// holds; a Settings change is also delayed by the Settings validator.
+pub const max_protocol_fee_bps: Int = 100
+
+/// The protocol fee rate a swap pays: Settings' rate, kept within 0..=100 bps.
+pub fn fee_bps(p: Params) -> Int {
+  if p.protocol_fee_bps < 0 {
+    0
+  } else if p.protocol_fee_bps > max_protocol_fee_bps {
+    max_protocol_fee_bps
+  } else {
+    p.protocol_fee_bps
+  }
 }
 
 /// Read the settings from the transaction's reference input that holds the
@@ -32,8 +60,8 @@ pub fn read(
   tx: Transaction,
   settings_policy: PolicyId,
   settings_token_name: AssetName,
-) -> ProtocolSettings {
+) -> Params {
   let datum = get_settings_datum(tx, settings_policy, settings_token_name)
-  expect settings: ProtocolSettings = datum.current
-  settings
+  expect ProtocolSettings { params }: ProtocolSettings = datum.current
+  params
 }

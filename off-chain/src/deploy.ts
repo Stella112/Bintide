@@ -86,7 +86,10 @@ async function main() {
     `Deploying the BinTide demo to ${local ? `a local devnet (INDEXER_URL is set in ../.env)` : `${env.network} through Demeter`} from ${address} ...`,
   );
   const { pools, deployment } = await deployDemo(
-    { provider, network, wallet, address, submit, feedKey, graceMs: local ? 3_600_000n : 86_400_000n, log: (l) => console.log("  " + l) },
+    { provider, network, wallet, address, submit, feedKey, graceMs: local ? 3_600_000n : 86_400_000n,
+      // D-40: STAKE_POOL_ID (bech32 or key hash) delegates the ADA/tUSD bins.
+      stakePool: process.env.STAKE_POOL_ID || undefined,
+      log: (l) => console.log("  " + l) },
     target,
   );
   writeFileSync("pools.json", JSON.stringify(pools, null, 2) + "\n");

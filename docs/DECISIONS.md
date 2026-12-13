@@ -215,3 +215,16 @@ Each design decision or ambiguity, with the options, the recommendation, and its
 - **Minimum ADA:** a small payout is below a vesting output's minimum ADA (0.35 ADA payout vs 1.37 ADA needed, measured on devnet), so the settling transaction's payer tops the output up to 2 ADA; the schedule still releases exactly the payout, and the top-up goes to the owner at the end. The contract checks only "at least the payout".
 - **No validator other than `cover` changed;** the pool, swap, observation and settings scripts are unchanged. The cover script hash changes with its new parameters; nothing is deployed on preprod yet.
 - **Test wait:** the devnet tests' faucet-funding wait is now 300 s (was 60 s). Yaci Store logs "not at the tip after 60s" at start-up and catches up later; three runs in this session failed in that wait before any BinTide transaction. No assertion changed.
+
+## D-39 Protocol fee through Settings (13 Dec 2026)
+
+- **Decision (the user's: "build both"):** a protocol fee on each swap's input, set in the contracts-library Settings instance with a treasury credential, capped at 1% on chain. Design in DESIGN §15.
+- **Alternatives not taken:** a share of the bins' fee accrued inside each bin (needs a new bin datum and changes every pool path); a single fee-collector UTxO (every swap would contend for it).
+- **Changed:** `protocol_settings` (new record shape), `swap` (S-9), off-chain Settings encoding, swap builder, SDK quote (`protocolFee`). Existing tests use a zero fee and are unchanged.
+
+## D-40 Staking the bins' ADA (13 Dec 2026)
+
+- **Decision (the user's: "build both"):** a new `stake` validator and a `Sweep` path in `pool_spend`; bins of a staked pool carry the stake script. Design in DESIGN §16.
+- **Why the pool state stays unstaked:** `pool_policy` cannot know the stake script's hash (it depends on the pool id, the policy's own hash), so creation keeps P-9 and the bin address is fixed in `pool_spend`, which can take the stake hash as a parameter.
+- **Measured:** the four reference scripts together are 16,863 bytes, over the 16,384 limit, so the stake script is deployed in its own transaction.
+- **Changed:** `pool_spend` (new parameter and redeemer; existing tests pass with `None`), new `stake.ak`, `pool.ts` (bin address, sweep, delegate), SDK spent-check now reads the bin address too (found by the devnet test).

@@ -195,6 +195,7 @@ $("#swap-form").addEventListener("submit", async (ev) => {
       <dt>You pay</dt><dd>${fmt(q.amountIn)} ${esc(inL)}</dd>
       <dt>You receive</dt><dd>${fmt(q.amountOut)} ${esc(outL)}</dd>
       <dt>Fee (stays in the bins)</dt><dd>${fmt(q.fee)} ${esc(inL)}</dd>
+      ${q.protocolFee != null ? `<dt>Protocol fee (${Number(q.protocolFeeBps) / 100}%, to the treasury)</dt><dd>${fmt(q.protocolFee)} ${esc(inL)}, paid on top</dd>` : ""}
       <dt>Minimum received</dt><dd>${fmt(q.minReceived)} ${esc(outL)}</dd>
       <dt>Bins used</dt><dd>${q.binsUsed}${q.binsUsed > 1 ? ` (quote uses ${q.binsUsed} bins)` : ""}</dd>
       <dt>Price after</dt><dd>${fmtPrice(q.newPrice)} (bin ${q.newActiveIndex})</dd>
@@ -475,6 +476,7 @@ $("#checkout-form").addEventListener("submit", async (ev) => {
       <dt>Supplier receives</dt><dd>${fmt(q.amountOut)} ${esc(quoteL())} (exactly)</dd>
       <dt>You pay</dt><dd>${fmt(q.amountIn)} ADA</dd>
       <dt>Swap fee (stays in the bins)</dt><dd>${fmt(q.fee)} ADA</dd>
+      ${q.protocolFee != null ? `<dt>Protocol fee (to the treasury)</dt><dd>${fmt(q.protocolFee)} ADA, paid on top</dd>` : ""}
       <dt>Bins used</dt><dd>${q.binsUsed}</dd>
       <dt>Valid until</dt><dd>${new Date(q.validUntil).toLocaleTimeString()}</dd>
     </dl>`;

@@ -154,7 +154,7 @@ Phase 6 (D-29) built the cover contract, cover pool and a TESTNET FIXTURE price 
 
 ## 8. Credentials (who controls the stake credential)
 
-The pool-state and bin UTxOs have **no stake credential**. Pool creation requires it; every continuing output must have **exactly the same address** as the input it continues; new bins must use the pool-state address. So nobody can redirect a bin's stake credential, including the pool creator. Tier 1 uses no staking. Test: `stake_credential_cannot_be_redirected` (INVARIANTS P-9).
+The pool-state UTxO has **no stake credential**; pool creation requires it. Every continuing output must have **exactly the same address** as the input it continues. Tier 1 used no staking, and new bins used the pool-state address. Since D-40 (section 16) a bin's address comes from `pool_spend`'s parameters: for a staked pool, the pool-state payment credential with the pool's `stake` script as stake credential; for an unstaked pool, the pool-state address as before. So nobody can choose or redirect a bin's stake credential, including the pool creator. Tests: `stake_credential_cannot_be_redirected` (INVARIANTS P-9), the `staked_pool_bin_*` tests (P-10).
 
 ## 9. Concurrency and stale state
 
@@ -337,3 +337,17 @@ Then, unless the divergence rule holds it: the payout goes to `owner`, the share
 
 A banner on every screen names the TESTNET FIXTUREs (tUSD, tYES, the price feed), calls Range Cover on-chain parametric cover and says it is not insurance and not audited; fixture assets carry a badge wherever their amounts appear.
 
+## 15. Protocol fee (decision D-39)
+
+- Settings' single value becomes `ProtocolSettings { params: Params { pause_protocol, protocol_fee_bps, fee_to } }`, still the `Constr(0, [_])` shape the library's typed Settings validator accepts. A change goes through Settings' propose and apply, with its delay.
+- The `swap` script requires outputs to `fee_to` (payment credential) holding at least `ceil(paid_in * rate / 10000)` of the swap's input asset, `rate` capped at 100 bps on chain whatever Settings says (S-9). The bins' own fee is unchanged and stays in the bins.
+- Cost to the trader: the protocol fee, plus the minimum ADA of the fee output (about 1 ADA for an ADA fee, which is paid in full to the treasury; about 1.2 ADA carried with a token fee). This makes very small swaps expensive; with a rate of 0 there is no output.
+- Demo: 5 bps to the deploying key.
+
+## 16. Staking the bins' ADA (decision D-40)
+
+- A pool may stake: `pool_spend` gets `stake_hash: Option<ByteArray>`, and the pool's `stake(pool_id, operator)` script is the stake credential of every bin (P-10). The pool state stays unstaked (P-9 unchanged).
+- `operator` (a key) chooses the stake pool and the vote delegation; anyone may register the credential; no certificate moves ADA (K-5).
+- Rewards are withdrawn only into the bins: every bin at or above the active bin (the bins that can hold ADA), each at least its ADA share, the whole reward (K-1 to K-4); the bins' shares are worth more, so the LPs of those bins get the rewards. Anyone may sweep.
+- Limits: only an ADA-base pool sweeps (the tYES/tUSD pool does not stake). Every existing bin at or above the price must be in the sweep, so a very large number of bins there could push it past the transaction limits, and rewards would wait in the reward account (open in SECURITY). Rewards accrue per epoch to the stake at the epoch boundary, not per bin over time: an LP who deposits just before a sweep shares in rewards earned before. Script credentials need no DRep delegation to withdraw under Conway (UNVERIFIED in this repo; the operator can delegate the vote if a network requires it).
+- Demo: the ADA/tUSD pool stakes; `STAKE_POOL_ID` in `.env.local` chooses the preprod stake pool at deploy.

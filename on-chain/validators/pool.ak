@@ -4,7 +4,8 @@
 //// once, a beacon when a bin is added, and share tokens only alongside the
 //// bin they belong to.
 ////
-//// `pool_spend(pool_id, swap_hash, settings_policy, settings_name)`: guards
+//// `pool_spend(pool_id, swap_hash, settings_policy, settings_name,
+//// stake_hash)`: guards
 //// the pool-state UTxO and every bin. It validates adding a bin, deposits and
 //// withdrawals. A swap is delegated to the `swap` withdraw-0 script.
 ////
@@ -12,7 +13,7 @@
 
 use aiken/collection/dict
 use aiken/collection/list
-use cardano/address.{Script}
+use cardano/address.{Address, Inline, Script}
 use cardano/assets.{PolicyId}
 use cardano/transaction.{
   InlineDatum, Input, Output, OutputReference, Transaction, find_input,
@@ -23,7 +24,7 @@ use bintide/names
 use bintide/reserves
 use bintide/types.{
   AddBin, Bin, CreateBin, CreatePool, Deposit, PolicyRedeemer, PoolConfig,
-  PoolDatum, PoolState, Shares, SpendRedeemer, Swap, Withdraw,
+  PoolDatum, PoolState, Shares, SpendRedeemer, Swap, Sweep, Withdraw,
 }
 use contracts_library/authorization
 use protocol_settings
@@ -149,11 +150,26 @@ validator pool_policy(seed: OutputReference) {
 
 // -------------------------------------------------------- spending validator
 
+/// D-40, P-10: where a new bin lives. The pool state's payment credential,
+/// and the pool's `stake` script as stake credential when the pool stakes
+/// (none otherwise). Fixed by the validator's parameters, so nobody chooses
+/// or redirects it; every later spend keeps the bin's address.
+fn bin_address(pool_address: Address, stake_hash: Option<ByteArray>) -> Address {
+  Address {
+    payment_credential: pool_address.payment_credential,
+    stake_credential: when stake_hash is {
+      Some(h) -> Some(Inline(Script(h)))
+      None -> None
+    },
+  }
+}
+
 validator pool_spend(
   pool_id: PolicyId,
   swap_hash: ByteArray,
   settings_policy: PolicyId,
   settings_name: ByteArray,
+  stake_hash: Option<ByteArray>,
 ) {
   spend(
     datum: Option<PoolDatum>,
@@ -201,7 +217,7 @@ validator pool_spend(
             total_shares: 0,
             prev_input: None,
           },
-          bin_out.address == own.output.address,
+          bin_out.address == bin_address(own.output.address, stake_hash),
           bin_out.value == assets.add(
             assets.from_lovelace(config.bin_rent),
             pool_id,
@@ -293,6 +309,26 @@ validator pool_spend(
           reserves.only_pair_changed(own.output.value, out.value, config),
         }
       }
+      // D-40, H-8: only lovelace is added, and only while the pool's `stake`
+      // script runs (its withdrawal is present); it checks the amounts.
+      Sweep { out_ix } -> {
+        expect Some(h) = stake_hash
+        expect Bin { index, price_num, total_shares, .. } = datum
+        expect reserves.holds_only_beacon(own.output.value, pool_id, index)
+        expect Some(out) = list.at(tx.outputs, out_ix)
+        and {
+          authorization.is_authorized(Script(h), tx.extra_signatories, tx.withdrawals),
+          pool_datum(out) == Bin {
+            index,
+            price_num,
+            total_shares,
+            prev_input: Some(own_ref),
+          },
+          out.address == own.output.address,
+          assets.without_lovelace(out.value) == assets.without_lovelace(own.output.value),
+          assets.lovelace_of(out.value) >= assets.lovelace_of(own.output.value),
+        }
+      }
     }
   }
 
@@ -316,6 +352,7 @@ fn run_spend(datum: PoolDatum, redeemer: SpendRedeemer, own: OutputReference, t:
     fixtures.swap_hash,
     test_settings_policy,
     test_settings_token_name,
+    None,
     Some(datum),
     redeemer,
     own,
@@ -651,4 +688,116 @@ test swap_without_withdraw_zero_rejected() {
     !run_spend(fixtures.bin_datum(0, 0, None), Swap, ref(1), t),
     run_spend(fixtures.bin_datum(0, 0, None), Swap, ref(1), Tx { ..t, withdrawals: swap_ran() }),
   }
+}
+
+// ------------------------------------------- staked bins and sweep (D-40)
+
+const stake_hash: ByteArray =
+  #"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+
+fn staked_address() -> Address {
+  Address { payment_credential: Script(fixtures.pool_script), stake_credential: Some(Inline(Script(stake_hash))) }
+}
+
+fn run_spend_staked(datum: PoolDatum, redeemer: SpendRedeemer, own: OutputReference, t: Tx) -> Bool {
+  pool_spend.spend(
+    fixtures.pool_id,
+    fixtures.swap_hash,
+    test_settings_policy,
+    test_settings_token_name,
+    Some(stake_hash),
+    Some(datum),
+    redeemer,
+    own,
+    t,
+  )
+}
+
+fn add_staked_bin(bin_address: Address) -> Tx {
+  add_bin_tx(
+    3,
+    pool_output(0, bins_with([0, 3]), Some(ref(0))),
+    Output { ..bin_output(3, 0, 0, 0, None), address: bin_address },
+    beacon(3, 1),
+    False,
+  )
+}
+
+fn run_add_staked(t: Tx) -> Bool {
+  run_spend_staked(
+    PoolState { config: fixtures.config(), active_index: 0, bins: bins_with([0]), prev_input: None },
+    AddBin { index: 3, pool_out_ix: 0, bin_out_ix: 1 },
+    ref(0),
+    t,
+  )
+}
+
+test staked_pool_bin_at_staked_address_accepted() {
+  run_add_staked(add_staked_bin(staked_address()))
+}
+
+test staked_pool_bin_without_stake_credential_rejected() {
+  // P-10: the bin must carry the pool's stake script, not none.
+  !run_add_staked(add_staked_bin(fixtures.pool_address()))
+}
+
+test staked_pool_bin_with_someone_elses_stake_rejected() {
+  // P-10: nor a stake credential of the creator's choosing.
+  !run_add_staked(add_staked_bin(redirected_address()))
+}
+
+test unstaked_pool_bin_at_staked_address_rejected() {
+  // A pool without a stake script keeps its bins unstaked, as before.
+  !run_add_bin(3, add_staked_bin(staked_address()))
+}
+
+/// Bin 1 at the staked address, holding 30 ADA; the sweep adds `gain`.
+fn sweep_tx(out: Output, withdraws: Bool) -> Tx {
+  let bin_in = Input { output_reference: ref(1), output: Output { ..bin_output(1, 100, 30_000_000, 0, None), address: staked_address() } }
+  let t = fixtures.tx([bin_in, user_input(5)], [], [out], assets.zero)
+  if withdraws {
+    Tx { ..t, withdrawals: [Pair(Script(stake_hash), 1_000_000)] }
+  } else {
+    t
+  }
+}
+
+fn swept(gain: Int) -> Output {
+  Output { ..bin_output(1, 100, 30_000_000 + gain, 0, Some(ref(1))), address: staked_address() }
+}
+
+fn bin1() -> PoolDatum {
+  fixtures.bin_datum(1, 100, None)
+}
+
+test sweep_adds_lovelace_accepted() {
+  run_spend_staked(bin1(), Sweep { out_ix: 0 }, ref(1), sweep_tx(swept(1_000_000), True))
+}
+
+test sweep_without_the_stake_script_rejected() {
+  // H-8: without the stake withdrawal, nothing checks the amounts.
+  !run_spend_staked(bin1(), Sweep { out_ix: 0 }, ref(1), sweep_tx(swept(1_000_000), False))
+}
+
+test sweep_taking_lovelace_out_rejected() {
+  !run_spend_staked(bin1(), Sweep { out_ix: 0 }, ref(1), sweep_tx(swept(-1), True))
+}
+
+test sweep_changing_tusd_rejected() {
+  let out = Output { ..swept(1_000_000), value: assets.add(swept(1_000_000).value, fixtures.tusd_policy, "tUSD", 1) }
+  !run_spend_staked(bin1(), Sweep { out_ix: 0 }, ref(1), sweep_tx(out, True))
+}
+
+test sweep_changing_shares_rejected() {
+  let out = Output { ..swept(1_000_000), datum: InlineDatum(fixtures.bin_datum(1, 101, Some(ref(1)))) }
+  !run_spend_staked(bin1(), Sweep { out_ix: 0 }, ref(1), sweep_tx(out, True))
+}
+
+test sweep_moving_the_bin_rejected() {
+  let out = Output { ..swept(1_000_000), address: redirected_address() }
+  !run_spend_staked(bin1(), Sweep { out_ix: 0 }, ref(1), sweep_tx(out, True))
+}
+
+test sweep_on_an_unstaked_pool_rejected() fail {
+  run_spend(bin1(), Sweep { out_ix: 0 }, ref(1), sweep_tx(swept(1_000_000), True))
 }

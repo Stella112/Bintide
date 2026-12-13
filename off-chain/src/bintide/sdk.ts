@@ -64,7 +64,9 @@ export type PoolRecord = {
   name: string;
   seed: OutRef;
   settings: SettingsRef;
-  refScripts: { policy: OutRef; spend: OutRef; swap: OutRef };
+  refScripts: { policy: OutRef; spend: OutRef; swap: OutRef; stake?: OutRef };
+  /** D-40: a staked pool's stake operator (its bins carry the pool's stake script). */
+  stake?: { operator: string };
   /** The pool's price observation, if one was created. */
   observation?: ObservationParams;
   /** The pool's Range Cover, if deployed; it needs the observation. */
@@ -113,7 +115,12 @@ export type BinTideOptions = {
 export type PoolInfo = {
   name: string;
   poolId: string;
+  /** The pool state's address. */
   address: string;
+  /** Where the bins live; differs from `address` for a staked pool (D-40). */
+  binAddress: string;
+  /** Whether the bins' ADA is staked through the pool's stake script. */
+  staked: boolean;
   pair: Pair;
   pairKey: string;
   activeIndex: number;
@@ -150,6 +157,13 @@ export type SwapQuoteView = {
   amountIn: bigint;
   amountOut: bigint;
   fee: bigint;
+  /**
+   * D-39: the protocol fee paid to the treasury on top of amountIn, in the
+   * input asset, at Settings' rate when quoted (an ADA fee output holds at
+   * least 1 ADA; a token fee output also carries its minimum ADA).
+   */
+  protocolFee?: bigint;
+  protocolFeeBps?: bigint;
   /** Exact-in: the least output a rebuild may accept. Exact-out: equals amountOut. */
   minReceived: bigint;
   /** Exact-out: the most input a rebuild may pay. Exact-in: equals amountIn. */
@@ -301,7 +315,7 @@ export class BinTide {
   constructor(private readonly options: BinTideOptions) {
     const input = { provider: options.provider, network: options.network, wallet: options.wallet };
     this.entries = options.pools.map((record) => {
-      const pool = new BinTidePool(input, { seed: record.seed, settings: record.settings, refScripts: record.refScripts });
+      const pool = new BinTidePool(input, { seed: record.seed, settings: record.settings, refScripts: record.refScripts, stake: record.stake });
       const observation = record.observation ? new BinTideObservation(input, pool, record.observation) : undefined;
       const cover =
         record.cover && observation
@@ -341,6 +355,8 @@ export class BinTide {
       name: e.record.name,
       poolId: e.pool.poolId,
       address: e.pool.address,
+      binAddress: e.pool.binAddress,
+      staked: e.pool.scripts.stakeHash !== undefined,
       pair: { base: c.base, quote: c.quote },
       pairKey: pairKey({ base: c.base, quote: c.quote }),
       activeIndex: state.activeIndex,
@@ -462,7 +478,11 @@ export class BinTide {
   async quoteSwap(request: SwapRequest): Promise<SwapQuoteView> {
     const { e, state } = await this.resolve(request.pair);
     const bins = await e.pool.bins(state.config);
-    return this.view(e, state, bins, request, await chainTime(this.options.provider));
+    const view = this.view(e, state, bins, request, await chainTime(this.options.provider));
+    const fee = await e.pool.protocolFee(plans.get(view)!.swap);
+    view.protocolFee = fee.amount;
+    view.protocolFeeBps = fee.bps;
+    return view;
   }
 
   private view(e: Entry, state: PoolState, bins: BinState[], request: SwapRequest, now: number): SwapQuoteView {
@@ -605,7 +625,9 @@ export class BinTide {
 
   /** The quote's input UTxOs that are no longer at the pool address. */
   private async spentOf(e: Entry, refs: OutRef[]): Promise<OutRef[]> {
-    const live = (await this.options.provider.fetchAddressUTxOs(e.pool.address)).map(refOf);
+    // The pool state and, for a staked pool, the bins at their own address (D-40).
+    const addresses = e.pool.binAddress === e.pool.address ? [e.pool.address] : [e.pool.address, e.pool.binAddress];
+    const live = (await Promise.all(addresses.map((a) => this.options.provider.fetchAddressUTxOs(a)))).flat().map(refOf);
     return refs.filter((r) => !live.some((l) => same(l, r)));
   }
 

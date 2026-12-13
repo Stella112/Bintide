@@ -6,7 +6,16 @@ import {
   applyParamsToScript,
   builtinByteString,
   certificate,
+  conStr0,
+  conStr1,
+  deserializeAddress,
   deserializeDatum,
+  guard,
+  mConStr,
+  pubKeyAddress,
+  scriptAddress,
+  serializeAddressObj,
+  serializeRewardAddress,
   mConStr0,
   mConStr1,
   mConStr2,
@@ -30,6 +39,7 @@ import {
 
 import { bundledBlueprint } from "../blueprint.generated.js";
 import { findSettingsUtxo, findValidator, LANGUAGE_VERSION, type ChainAccess, type SettingsRef } from "../contract.js";
+import { decodeSettings, type FeeCredential } from "../settings.js";
 import {
   beaconName,
   bitIsSet,
@@ -73,8 +83,14 @@ export type OutRef = { txHash: string; outputIndex: number };
 export type PoolDeployment = {
   seed: OutRef;
   settings: SettingsRef;
-  /** Outputs holding the three scripts as reference scripts. */
-  refScripts: { policy: OutRef; spend: OutRef; swap: OutRef };
+  /** Outputs holding the scripts as reference scripts (`stake` for a staked pool). */
+  refScripts: { policy: OutRef; spend: OutRef; swap: OutRef; stake?: OutRef };
+  /**
+   * D-40: a staked pool's bins carry the pool's `stake` script as stake
+   * credential; `operator` (a key hash) may choose the stake pool. Leave out
+   * for an unstaked pool (bins with no stake credential, as before).
+   */
+  stake?: { operator: string };
 };
 
 export type PoolScripts = {
@@ -84,6 +100,9 @@ export type PoolScripts = {
   spendHash: string;
   swapCode: string;
   swapHash: string;
+  /** D-40: the pool's stake script, for a staked pool. */
+  stakeCode?: string;
+  stakeHash?: string;
 };
 
 export type PoolState = { utxo: UTxO; config: PoolConfig; activeIndex: number; bins: string };
@@ -107,7 +126,7 @@ function blueprint() {
 }
 
 /** The three parameterised BinTide scripts for a pool seeded by `seed`. Pure. */
-export function poolScripts(seed: OutRef, settings: SettingsRef): PoolScripts {
+export function poolScripts(seed: OutRef, settings: SettingsRef, stake?: { operator: string }): PoolScripts {
   const bp = blueprint();
   const policyCode = applyParamsToScript(
     findValidator(bp, "pool_policy.mint"),
@@ -121,6 +140,10 @@ export function poolScripts(seed: OutRef, settings: SettingsRef): PoolScripts {
     "JSON",
   );
   const swapHash = resolveScriptHash(swapCode, LANGUAGE_VERSION);
+  const stakeCode = stake
+    ? applyParamsToScript(findValidator(bp, "stake.withdraw"), [builtinByteString(poolId), builtinByteString(stake.operator)], "JSON")
+    : undefined;
+  const stakeHash = stakeCode ? resolveScriptHash(stakeCode, LANGUAGE_VERSION) : undefined;
   const spendCode = applyParamsToScript(
     findValidator(bp, "pool_spend.spend"),
     [
@@ -128,11 +151,12 @@ export function poolScripts(seed: OutRef, settings: SettingsRef): PoolScripts {
       builtinByteString(swapHash),
       builtinByteString(settings.policyId),
       builtinByteString(settings.tokenName),
+      stakeHash ? conStr0([builtinByteString(stakeHash)]) : conStr1([]),
     ],
     "JSON",
   );
   const spendHash = resolveScriptHash(spendCode, LANGUAGE_VERSION);
-  return { policyCode, poolId, spendCode, spendHash, swapCode, swapHash };
+  return { policyCode, poolId, spendCode, spendHash, swapCode, swapHash, stakeCode, stakeHash };
 }
 
 // ------------------------------------------------------------------ datums
@@ -217,6 +241,7 @@ const R = {
     mConStr1([BigInt(index), BigInt(poolOut), BigInt(binOut)]),
   deposit: (out: number) => mConStr2([BigInt(out)]),
   withdraw: (out: number) => mConStr3([BigInt(out)]),
+  sweep: (out: number) => mConStr(4, [BigInt(out)]),
   swapRun: (buyBase: boolean, poolOut: number, binOuts: number[]) =>
     mConStr0([buyBase ? mConStr0([]) : mConStr1([]), BigInt(poolOut), binOuts.map(BigInt)]),
 };
@@ -352,18 +377,29 @@ export type BinTideInput = {
 /** Reads a pool and builds its transactions. Every build returns an UNSIGNED BuiltTx. */
 export class BinTidePool {
   readonly scripts: PoolScripts;
+  /** The pool state's address (no stake credential). */
   readonly address: string;
+  /** Where the bins live: the same, plus the stake script for a staked pool (D-40). */
+  readonly binAddress: string;
   private readonly builder: TxBuilder;
 
   constructor(
     private readonly input: BinTideInput,
-    readonly deployment: Pick<PoolDeployment, "seed" | "settings"> & Partial<Pick<PoolDeployment, "refScripts">>,
+    readonly deployment: Pick<PoolDeployment, "seed" | "settings"> & Partial<Pick<PoolDeployment, "refScripts" | "stake">>,
   ) {
-    this.scripts = poolScripts(deployment.seed, deployment.settings);
+    this.scripts = poolScripts(deployment.seed, deployment.settings, deployment.stake);
     this.builder = new TxBuilder({ network: input.network, provider: input.provider });
     // DESIGN §4.6: script payment credential, no stake credential.
     this.address = this.builder.scriptAddress({ code: this.scripts.spendCode, version: LANGUAGE_VERSION });
+    const networkId = this.address.startsWith("addr_test") ? 0 : 1;
+    this.binAddress = this.scripts.stakeHash
+      ? serializeAddressObj(scriptAddress(this.scripts.spendHash, this.scripts.stakeHash, true), networkId)
+      : this.address;
+    this.rewardAddress = this.scripts.stakeHash ? serializeRewardAddress(this.scripts.stakeHash, true, networkId) : undefined;
   }
+
+  /** The stake script's reward address, for a staked pool (D-40). */
+  readonly rewardAddress: string | undefined;
 
   private payer(p?: Payer): Payer {
     const chosen = p ?? this.input.wallet;
@@ -387,7 +423,7 @@ export class BinTidePool {
   /** Every bin of the pool, found by its beacon. */
   async bins(config?: PoolConfig): Promise<BinState[]> {
     const c = config ?? (await this.poolState()).config;
-    const utxos = await this.input.provider.fetchAddressUTxOs(this.address);
+    const utxos = await this.input.provider.fetchAddressUTxOs(this.binAddress);
     const out: BinState[] = [];
     for (const u of utxos) {
       const beacon = u.output.amount.find((a) => a.unit.startsWith(this.poolId) && a.unit.length === 56 + 6);
@@ -418,8 +454,13 @@ export class BinTidePool {
   private async refs() {
     const r = this.deployment.refScripts;
     if (!r) throw new Error("this pool has no reference scripts recorded");
-    const [policy, spendRef, swap] = await Promise.all([this.refUtxo(r.policy), this.refUtxo(r.spend), this.refUtxo(r.swap)]);
-    return { policy, spend: spendRef, swap };
+    const [policy, spendRef, swap, stake] = await Promise.all([
+      this.refUtxo(r.policy),
+      this.refUtxo(r.spend),
+      this.refUtxo(r.swap),
+      r.stake ? this.refUtxo(r.stake) : Promise.resolve(undefined),
+    ]);
+    return { policy, spend: spendRef, swap, stake };
   }
 
   private async settingsUtxo(): Promise<UTxO> {
@@ -444,6 +485,24 @@ export class BinTidePool {
         output({ address: this.address, value: {}, scriptRef: { code: s.spendCode, version: LANGUAGE_VERSION }, label: "spend" }),
         output({ address: this.address, value: {}, scriptRef: { code: s.swapCode, version: LANGUAGE_VERSION }, label: "swap" }),
       ],
+      {
+        payer: this.payer(),
+        canSelect: (u) => !(u.txHash === seed.txHash && u.outputIndex === seed.outputIndex),
+      },
+    );
+  };
+
+  /**
+   * A staked pool's stake script as a reference script, in its own
+   * transaction: with the other three it is over the 16,384-byte limit
+   * (16,863 bytes, measured on devnet). Never spends the seed.
+   */
+  deployStakeScript = async (): Promise<BuiltTx> => {
+    const s = this.scripts;
+    if (!s.stakeCode) throw new Error("this pool does not stake");
+    const seed = this.deployment.seed;
+    return this.builder.build(
+      [output({ address: this.address, value: {}, scriptRef: { code: s.stakeCode, version: LANGUAGE_VERSION }, label: "stake" })],
       {
         payer: this.payer(),
         canSelect: (u) => !(u.txHash === seed.txHash && u.outputIndex === seed.outputIndex),
@@ -479,6 +538,15 @@ export class BinTidePool {
           stake: { type: "SCRIPT", value: this.scripts.swapHash },
           witness: { plutus: { reference: refs.swap }, redeemer: { data: mConStr0([]) } },
         }),
+        // D-40: a staked pool registers its stake script too (anyone may).
+        ...(this.scripts.stakeHash
+          ? [
+              certificate.stakeRegistration({
+                stake: { type: "SCRIPT", value: this.scripts.stakeHash },
+                witness: { plutus: { reference: refs.stake! }, redeemer: { data: mConStr0([]) } },
+              }),
+            ]
+          : []),
       ],
       { payer: this.payer(payer) },
     );
@@ -514,7 +582,7 @@ export class BinTidePool {
           label: "pool",
         }),
         output({
-          address: this.address,
+          address: this.binAddress,
           value: binValue,
           datum: { type: "inline", data: binData(index, priceNum, 0n, null) },
           label: "bin",
@@ -569,7 +637,7 @@ export class BinTidePool {
         referenceInput({ utxo: pool.utxo, label: "pool" }),
         referenceInput({ utxo: settings, label: "settings" }),
         output({
-          address: this.address,
+          address: this.binAddress,
           value: this.binValueAfter(bin, c, dx, dy),
           datum: { type: "inline", data: binData(index, bin.priceNum, q.newTotal, refOf(bin.utxo)) },
           label: "bin",
@@ -601,7 +669,7 @@ export class BinTidePool {
         }),
         referenceInput({ utxo: pool.utxo, label: "pool" }),
         output({
-          address: this.address,
+          address: this.binAddress,
           value: this.binValueAfter(bin, c, -dx, -dy),
           datum: { type: "inline", data: binData(index, bin.priceNum, bin.totalShares - shares, refOf(bin.utxo)) },
           label: "bin",
@@ -636,6 +704,7 @@ export class BinTidePool {
     if (quote.legs.length === 0) throw new Error(quote.shortfall ?? "empty swap");
     const [refs, settings] = await Promise.all([this.refs(), this.settingsUtxo()]);
     const c = pool.config;
+    const fee = protocolFeeFor(decodeSettings(settings.output.plutusData!).state, quote, c);
     const parts = [
       spend.plutus({ utxo: pool.utxo, script: { reference: refs.spend }, redeemer: { data: R.swap() }, label: "pool" }),
       ...quote.legs.map((l) =>
@@ -667,7 +736,7 @@ export class BinTidePool {
       }),
       ...quote.legs.map((l) =>
         output({
-          address: this.address,
+          address: this.binAddress,
           value: quote.buyBase
             ? this.binValueAfter(l.bin, c, -l.dOut, l.dIn)
             : this.binValueAfter(l.bin, c, l.dIn, -l.dOut),
@@ -679,6 +748,119 @@ export class BinTidePool {
     // A quote's validity window: a signed swap cannot land after it.
     if (validUntil !== undefined) parts.push(validity({ until: validUntil }) as never);
     if (recipient) parts.push(output({ address: recipient.address, value: recipient.value, label: "recipient" }) as never);
+    // D-39, S-9: the protocol fee to the treasury named in Settings.
+    if (fee.amount > 0n) {
+      const network = this.address.startsWith("addr_test") ? 0 : 1;
+      const value: Record<string, bigint> =
+        fee.unit === "lovelace" ? { lovelace: fee.amount > MIN_FEE_OUTPUT ? fee.amount : MIN_FEE_OUTPUT } : { [fee.unit]: fee.amount };
+      parts.push(output({ address: feeAddress(fee.to, network), value, label: "protocolFee" }) as never);
+    }
     return this.builder.build(parts, { payer: this.payer(payer) });
   };
+
+  /** The protocol fee a swap from `quote` pays, read from Settings now (D-39). */
+  protocolFee = async (quote: SwapQuote): Promise<ProtocolFee> => {
+    const [pool, settings] = await Promise.all([this.poolState(), this.settingsUtxo()]);
+    return protocolFeeFor(decodeSettings(settings.output.plutusData!).state, quote, pool.config);
+  };
+
+  // ------------------------------------------------------------ staking (D-40)
+
+  /** The stake script's reward balance and delegation, for a staked pool. */
+  stakeInfo = async () => {
+    if (!this.rewardAddress) return null;
+    try {
+      const a = await this.input.provider.fetchAccountInfo(this.rewardAddress);
+      return { rewardAddress: this.rewardAddress, rewards: BigInt(a.rewards ?? "0"), poolId: a.poolId ?? null, active: a.active };
+    } catch {
+      return { rewardAddress: this.rewardAddress, rewards: 0n, poolId: null, active: false };
+    }
+  };
+
+  /** Delegate the bins' stake to `stakePool` (bech32 pool id or key hash). The operator signs. */
+  delegate = async (stakePool: string, payer?: Payer): Promise<BuiltTx> => {
+    const op = this.deployment.stake?.operator;
+    if (!op || !this.scripts.stakeHash) throw new Error("this pool does not stake");
+    const refs = await this.refs();
+    return this.builder.build(
+      [
+        certificate.stakeDelegation({
+          stake: { type: "SCRIPT", value: this.scripts.stakeHash },
+          pool: stakePool,
+          witness: { plutus: { reference: refs.stake! }, redeemer: { data: mConStr0([]) } },
+        }),
+        guard.pubKey({ keyHash: op }),
+      ],
+      { payer: this.payer(payer) },
+    );
+  };
+
+  /**
+   * Sweep the stake script's whole reward balance into the bins at or above
+   * the active bin, each at least its ADA share (K-1 to K-4); the rounding
+   * remainder goes to the bin with the most ADA. Anyone may build it.
+   */
+  sweep = async (payer?: Payer): Promise<{ built: BuiltTx; reward: bigint; gains: Record<number, bigint> }> => {
+    const info = await this.stakeInfo();
+    if (!info) throw new Error("this pool does not stake");
+    if (info.rewards <= 0n) throw new Error("no rewards to sweep yet");
+    const [refs, pool] = await Promise.all([this.refs(), this.poolState()]);
+    const c = pool.config;
+    if (c.base.policy !== "") throw new Error("only a pool whose base asset is ADA sweeps rewards");
+    const bins = (await this.bins(c)).filter((b) => b.index >= pool.activeIndex);
+    const ada = bins.reduce((a, b) => a + b.x, 0n);
+    if (ada <= 0n) throw new Error("no ADA in the bins to sweep into");
+    const reward = info.rewards;
+    const gains: Record<number, bigint> = {};
+    for (const b of bins) gains[b.index] = (reward * b.x) / ada;
+    const left = reward - Object.values(gains).reduce((a, g) => a + g, 0n);
+    const richest = bins.reduce((m, b) => (b.x > m.x ? b : m));
+    gains[richest.index]! += left;
+    const built = await this.builder.build(
+      [
+        ...bins.map((b) =>
+          spend.plutus({
+            utxo: b.utxo,
+            script: { reference: refs.spend },
+            redeemer: { data: (tx) => R.sweep(tx.output(`bin${b.index}`)) },
+            label: `bin${b.index}`,
+          }),
+        ),
+        withdrawal.plutus({ amount: reward, script: { reference: refs.stake! }, redeemer: { data: mConStr0([]) } }),
+        referenceInput({ utxo: pool.utxo, label: "pool" }),
+        ...bins.map((b) =>
+          output({
+            address: this.binAddress,
+            value: this.binValueAfter(b, c, gains[b.index]!, 0n),
+            datum: { type: "inline", data: binData(b.index, b.priceNum, b.totalShares, refOf(b.utxo)) },
+            label: `bin${b.index}`,
+          }),
+        ),
+      ],
+      { payer: this.payer(payer) },
+    );
+    return { built, reward, gains };
+  };
+}
+
+/** Lovelace a protocol-fee output in ADA holds at least (its minimum ADA). */
+export const MIN_FEE_OUTPUT = 1_000_000n;
+
+export type ProtocolFee = { bps: bigint; amount: bigint; unit: string; to: FeeCredential };
+
+/** The protocol fee for a swap (S-9): ceil(paid in * min(rate, 100) / 10000) of the input asset. */
+export function protocolFeeFor(
+  settings: { protocolFeeBps: bigint; feeTo: FeeCredential },
+  quote: Pick<SwapQuote, "buyBase" | "legs">,
+  c: PoolConfig,
+): ProtocolFee {
+  const bps = settings.protocolFeeBps < 0n ? 0n : settings.protocolFeeBps > 100n ? 100n : settings.protocolFeeBps;
+  const paidIn = quote.legs.reduce((a, l) => a + l.dIn, 0n);
+  const unit = unitOf(quote.buyBase ? c.quote : c.base);
+  return { bps, amount: bps === 0n ? 0n : (paidIn * bps + 9_999n) / 10_000n, unit, to: settings.feeTo };
+}
+
+/** The enterprise address of a fee credential. */
+export function feeAddress(to: FeeCredential, networkId: 0 | 1): string {
+  return serializeAddressObj(to.kind === "key" ? pubKeyAddress(to.hash) : scriptAddress(to.hash), networkId);
 }

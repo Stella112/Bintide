@@ -20,7 +20,7 @@ use bintide/types.{
   SwapRedeemer,
 }
 use contracts_library/withdraw_zero
-use protocol_settings
+use protocol_settings.{Params}
 use aiken/fuzz
 use bintide/fixtures.{
   bin_input, bin_output, bins_with, pool_input, pool_output, ref, refs,
@@ -29,7 +29,10 @@ use bintide/fixtures.{
 use cardano/address.{Script}
 use cardano/certificate.{RegisterCredential, UnregisterCredential}
 use cardano/transaction.{Transaction as Tx}
-use helpers.{test_settings_policy, test_settings_token_name}
+use helpers.{
+  mock_settings_with_fee, test_settings_policy, test_settings_token_name,
+  test_treasury_key,
+}
 
 fn pool_datum(output: Output) -> PoolDatum {
   expect InlineDatum(raw) = output.datum
@@ -148,6 +151,65 @@ fn taken_after(config: PoolConfig, direction: Direction, output: Output) -> Int 
   }
 }
 
+/// What the swap paid into its bins, net, in the input asset.
+fn total_in(
+  config: PoolConfig,
+  direction: Direction,
+  outputs: List<Output>,
+  paired: List<((Int, Input), Int)>,
+) -> Int {
+  list.foldl(
+    paired,
+    0,
+    fn(entry, acc) {
+      let ((_, input), out_ix) = entry
+      expect Some(output) = list.at(outputs, out_ix)
+      let (x0, y0) = reserves.of(input.output.value, config)
+      let (x1, y1) = reserves.of(output.value, config)
+      when direction is {
+        BuyBase -> acc + y1 - y0
+        SellBase -> acc + x1 - x0
+      }
+    },
+  )
+}
+
+/// D-39, S-9: the treasury (Settings' `fee_to`) is paid at least the protocol
+/// fee, `ceil(paid_in * rate / 10_000)` of the input asset, rate capped at
+/// 1%. With a rate of zero nothing is required.
+fn protocol_fee_paid(
+  settings: Params,
+  config: PoolConfig,
+  direction: Direction,
+  outputs: List<Output>,
+  paid_in: Int,
+) -> Bool {
+  let rate = protocol_settings.fee_bps(settings)
+  if rate == 0 {
+    True
+  } else {
+    let owed = ( paid_in * rate + 9_999 ) / 10_000
+    let asset =
+      when direction is {
+        BuyBase -> config.quote
+        SellBase -> config.base
+      }
+    let paid =
+      list.foldl(
+        outputs,
+        0,
+        fn(o, acc) {
+          if o.address.payment_credential == settings.fee_to {
+            acc + assets.quantity_of(o.value, asset.policy, asset.name)
+          } else {
+            acc
+          }
+        },
+      )
+    paid >= owed
+  }
+}
+
 validator swap(
   pool_id: PolicyId,
   settings_policy: PolicyId,
@@ -156,8 +218,8 @@ validator swap(
   withdraw(redeemer: SwapRedeemer, _account: Credential, tx: Transaction) {
     let SwapRedeemer { direction, pool_out_ix, bin_out_ixs } = redeemer
     // S-8
-    expect
-      !protocol_settings.read(tx, settings_policy, settings_name).pause_protocol
+    let settings = protocol_settings.read(tx, settings_policy, settings_name)
+    expect !settings.pause_protocol
     // No pool token is minted or burned in a swap.
     expect dict.is_empty(assets.tokens(tx.mint, pool_id))
     // The pool-state input.
@@ -194,6 +256,15 @@ validator swap(
     let paired = list.zip(spent, bin_out_ixs)
     expect
       check_bins(config, direction, bins, pool_id, tx.outputs, paired, last_index)
+    // S-9: the protocol fee.
+    expect
+      protocol_fee_paid(
+        settings,
+        config,
+        direction,
+        tx.outputs,
+        total_in(config, direction, tx.outputs, paired),
+      )
     // S-5, P-6, P-7: the pool-state continuing output.
     expect Some(pool_out) = list.at(tx.outputs, pool_out_ix)
     and {
@@ -636,4 +707,74 @@ test swap_minimum_payment_is_exact(c via swap_case()) {
     after >= before,
     !short_accepted,
   }
+}
+
+// ------------------------------------------------- protocol fee (D-39, S-9)
+// buy_two pays 4_012_037 + 2_016_049 = 6_028_086 tUSD into the bins; at
+// 30 bps the treasury is owed ceil(18_084.258) = 18_085 tUSD. sell_two pays
+// 10_030_091 + 2_520_062 lovelace: ceil(37_650.459) = 37_651 lovelace.
+
+fn treasury_output(value: assets.Assets, key: ByteArray) -> Output {
+  Output { ..fixtures.user_output(value), address: address.from_verification_key(key) }
+}
+
+fn with_fee(t: Tx, bps: Int, extra: List<Output>) -> Tx {
+  Tx {
+    ..t,
+    reference_inputs: [mock_settings_with_fee(False, bps)],
+    outputs: list.concat(t.outputs, extra),
+  }
+}
+
+fn tusd_out(q: Int) -> assets.Assets {
+  assets.from_lovelace(2_000_000) |> assets.add(fixtures.tusd_policy, "tUSD", q)
+}
+
+fn buy_ok() -> Tx {
+  buy_two(4_012_037, 0, 2_016_049, 5_000_000)
+}
+
+test protocol_fee_paid_exactly_accepted() {
+  run_swap(buy([1, 2]), with_fee(buy_ok(), 30, [treasury_output(tusd_out(18_085), test_treasury_key)]))
+}
+
+test protocol_fee_short_by_one_rejected() fail {
+  run_swap(buy([1, 2]), with_fee(buy_ok(), 30, [treasury_output(tusd_out(18_084), test_treasury_key)]))
+}
+
+test protocol_fee_missing_rejected() fail {
+  run_swap(buy([1, 2]), with_fee(buy_ok(), 30, []))
+}
+
+test protocol_fee_to_another_key_rejected() fail {
+  run_swap(buy([1, 2]), with_fee(buy_ok(), 30, [treasury_output(tusd_out(18_085), fixtures.user_key)]))
+}
+
+test protocol_fee_in_the_wrong_asset_rejected() fail {
+  // A BuyBase swap's input is tUSD; ADA to the treasury does not count.
+  run_swap(buy([1, 2]), with_fee(buy_ok(), 30, [treasury_output(assets.from_lovelace(100_000_000), test_treasury_key)]))
+}
+
+test protocol_fee_split_over_outputs_accepted() {
+  run_swap(
+    buy([1, 2]),
+    with_fee(buy_ok(), 30, [treasury_output(tusd_out(10_000), test_treasury_key), treasury_output(tusd_out(8_085), test_treasury_key)]),
+  )
+}
+
+test protocol_fee_rate_capped_at_one_percent() {
+  // Settings says 100%; the swap owes 1%: ceil(60_280.86) = 60_281 tUSD.
+  run_swap(buy([1, 2]), with_fee(buy_ok(), 10_000, [treasury_output(tusd_out(60_281), test_treasury_key)]))
+}
+
+test protocol_fee_sell_side_in_lovelace_accepted() {
+  run_swap(sell(), with_fee(sell_two(2_520_062), 30, [treasury_output(assets.from_lovelace(37_651), test_treasury_key)]))
+}
+
+test protocol_fee_sell_side_short_rejected() fail {
+  run_swap(sell(), with_fee(sell_two(2_520_062), 30, [treasury_output(assets.from_lovelace(37_650), test_treasury_key)]))
+}
+
+test protocol_fee_zero_rate_needs_nothing() {
+  run_swap(buy([1, 2]), with_fee(buy_ok(), 0, []))
 }
