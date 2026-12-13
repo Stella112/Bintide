@@ -1,30 +1,31 @@
 [
   {
+    "depthGuard": true,
     "name": "ADA/tUSD",
     "seed": {
-      "txHash": "3e0fb80759d022b7ca4b76b454759307cdbbf60a964f1bda555eadf8d8d97253",
-      "outputIndex": 3
+      "txHash": "46ec26f189d9f3699af96686b24bcb55d1485ad9b10a7ce6dad0c32b4a77f250",
+      "outputIndex": 1
     },
     "settings": {
-      "policyId": "b08098081d92030216f05830e5cf7defe8f1bab1ee1f699973382002",
+      "policyId": "d72a24e4812a2296625abdfa639fd5d5d98f26dc4f92e42443c059a2",
       "tokenName": "73657474696e6773",
-      "address": "addr_test1wzcgpxqgrkfqxqsk7pvrpew00hh73ud6k8hp76vewvuzqqst9rt8n"
+      "address": "addr_test1wrtj5f8ysy4z99nzt27l5cul6h2anrexm38e9epyg0q9ngsluavuu"
     },
     "refScripts": {
       "policy": {
-        "txHash": "8df2a2df4a13016b6777da85b3cfaf2ec6b3b134b639f1dfe5a4846c0b99e99b",
+        "txHash": "134f954314299b7b760a193746fcba78a409aa0e0f1eafc03f12bf69ce22e569",
         "outputIndex": 0
       },
       "spend": {
-        "txHash": "8df2a2df4a13016b6777da85b3cfaf2ec6b3b134b639f1dfe5a4846c0b99e99b",
+        "txHash": "134f954314299b7b760a193746fcba78a409aa0e0f1eafc03f12bf69ce22e569",
         "outputIndex": 1
       },
       "swap": {
-        "txHash": "8df2a2df4a13016b6777da85b3cfaf2ec6b3b134b639f1dfe5a4846c0b99e99b",
+        "txHash": "134f954314299b7b760a193746fcba78a409aa0e0f1eafc03f12bf69ce22e569",
         "outputIndex": 2
       },
       "stake": {
-        "txHash": "08f14d8fa140fe9c3d85f2900da1a022b1551497e64cbd7b3a578e0a8f6e19c2",
+        "txHash": "6daad4c7882bd087709f09a6cf74259aa5c0b83329e55785caab4b373a5efb69",
         "outputIndex": 0
       }
     },
@@ -37,7 +38,7 @@
     },
     "observation": {
       "seed": {
-        "txHash": "72af901474a01ec5a8f6374a5661b41fd5aab5266acf598d129e440108b90270",
+        "txHash": "a592637d7864b76fab837be635798659bb871f28346c47682d4f71ed2c1f7728",
         "outputIndex": 1
       },
       "kNear": 2,
@@ -46,7 +47,7 @@
     },
     "cover": {
       "seed": {
-        "txHash": "fac1dc5cf5d2bdb3d12306f6218446c8a15190436eac5302bef2eee3172b6234",
+        "txHash": "9a927d84aeb0f7b2834e57508c6d2ed855c50176ceb77d98580c762b19d6b00e",
         "outputIndex": 1
       },
       "feedKey": "8c0893799e695e1c8a33115090c816cff412924d4a5ee014d39a667f07fb2eac",
@@ -65,25 +66,25 @@
   {
     "name": "tYES/tUSD",
     "seed": {
-      "txHash": "efcd243c2870f796323a7adb628eccba63f62182512233a4cc75fca9c2ff9e45",
+      "txHash": "8b648176571d1fd4344ae71b56989e9becb25378b58636822fcce9f6c22b0785",
       "outputIndex": 1
     },
     "settings": {
-      "policyId": "b08098081d92030216f05830e5cf7defe8f1bab1ee1f699973382002",
+      "policyId": "d72a24e4812a2296625abdfa639fd5d5d98f26dc4f92e42443c059a2",
       "tokenName": "73657474696e6773",
-      "address": "addr_test1wzcgpxqgrkfqxqsk7pvrpew00hh73ud6k8hp76vewvuzqqst9rt8n"
+      "address": "addr_test1wrtj5f8ysy4z99nzt27l5cul6h2anrexm38e9epyg0q9ngsluavuu"
     },
     "refScripts": {
       "policy": {
-        "txHash": "a03953648b4017b82f327b7a3ef0726a334f9abcc1bcf7d29ebb1d511dbbfcdc",
+        "txHash": "b3be033ee1c90d29aec51d72278447cfa2371b8f1117cdf7b75d9e7de1f14904",
         "outputIndex": 0
       },
       "spend": {
-        "txHash": "a03953648b4017b82f327b7a3ef0726a334f9abcc1bcf7d29ebb1d511dbbfcdc",
+        "txHash": "b3be033ee1c90d29aec51d72278447cfa2371b8f1117cdf7b75d9e7de1f14904",
         "outputIndex": 1
       },
       "swap": {
-        "txHash": "a03953648b4017b82f327b7a3ef0726a334f9abcc1bcf7d29ebb1d511dbbfcdc",
+        "txHash": "b3be033ee1c90d29aec51d72278447cfa2371b8f1117cdf7b75d9e7de1f14904",
         "outputIndex": 2
       }
     },

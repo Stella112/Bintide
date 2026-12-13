@@ -54,13 +54,17 @@ async function main() {
   // DEMO_RESUME=market: keep the steps already recorded in demo-run.json and
   // run only the prediction-market step (a run that stopped there).
   const resume = process.env.DEMO_RESUME === "market";
-  const steps: Step[] = resume ? (JSON.parse(readFileSync("demo-run.json", "utf8")) as { steps: Step[] }).steps : [];
+  // DEMO_RESUME=continue: keep what is recorded and do not swap twice.
+  const keep = resume || process.env.DEMO_RESUME === "continue";
+  const steps: Step[] = keep ? (JSON.parse(readFileSync("demo-run.json", "utf8")) as { steps: Step[] }).steps : [];
   const save = () =>
     writeFileSync("demo-run.json", JSON.stringify({ network: target, address, steps }, null, 2) + "\n");
   const send = async (step: string, built: BuiltTx, detail: string) => {
     await built.sign({ signers: wallet as never });
     await built.submit();
     await waitForTx(provider, built.txHash, address, 600_000);
+    // The indexer can list spent wallet UTxOs for a little longer.
+    if (loaded.env.provider.kind !== "yaci") await new Promise((r) => setTimeout(r, 45_000));
     steps.push({ step, txHash: built.txHash, detail });
     save();
     console.log(`  ${step}: ${built.txHash}\n    ${detail}`);
@@ -78,6 +82,7 @@ async function main() {
 
   if (!resume) {
   // 1. Swap: 20 tUSD for ADA, through several bins.
+  if (!steps.some((x) => x.step === "swap")) {
   const swap = await sdk.quoteSwap({ pair: ada.pair, side: "buy", amount: 20_000_000n });
   if (!swap.fillable) throw new Error(`swap quote: ${swap.failure}`);
   await send(
@@ -85,6 +90,7 @@ async function main() {
     await sdk.buildSwap(swap, address),
     `paid 20 tUSD (TESTNET FIXTURE), received ${fmt(swap.amountOut)} ADA across ${swap.binsUsed} bins, fee ${fmt(swap.fee)} tUSD`,
   );
+  }
 
   // 2. The pool's price observation, updated after the swap.
   const cover = sdk.cover(ada.poolId);

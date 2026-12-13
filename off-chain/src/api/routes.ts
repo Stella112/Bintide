@@ -293,9 +293,11 @@ export const routes: Route[] = [
       "Each schedule holding the pool's base token (claimable, still locked, unlocking in 7 and 30 days), the totals, the base the bids could buy now, and with amount a ladder of sell limit orders. Vesting shows supply; it does not stop selling or promise a price.",
     handler: async (sdk, input) => {
       const amount = big(input, "amount", true);
-      const unlocks = await sdk.tokenUnlocks(pair(input));
+      const asked = pair(input);
+      if (asked.base.policy === "") throw new BadRequest("token unlocks are for a pool whose base is a token, not ADA");
+      const unlocks = await sdk.tokenUnlocks(asked);
       if (amount === undefined) return unlocks;
-      return { ...unlocks, ladder: await sdk.planSellLadder(pair(input), amount, Number(input.rungs ?? 3)) };
+      return { ...unlocks, ladder: await sdk.planSellLadder(asked, amount, Number(input.rungs ?? 3)) };
     },
   },
   {
