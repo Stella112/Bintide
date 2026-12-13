@@ -17,3 +17,18 @@ describe("redact", () => {
     expect(redact("no route GET /x", [undefined, ""])).toBe("no route GET /x");
   });
 });
+
+import { rateLimiter } from "./server.js";
+
+describe("rateLimiter", () => {
+  it("allows up to the limit per minute, then refuses until the minute ends", () => {
+    const allow = rateLimiter(2);
+    expect([allow("a", 0), allow("a", 1), allow("a", 2)]).toEqual([true, true, false]);
+    expect(allow("b", 2)).toBe(true);
+    expect(allow("a", 60_000)).toBe(true);
+  });
+  it("is off when the limit is 0", () => {
+    const allow = rateLimiter(0);
+    expect(Array.from({ length: 50 }, () => allow("a", 0)).every(Boolean)).toBe(true);
+  });
+});

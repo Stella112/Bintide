@@ -50,9 +50,29 @@ const WEB_FILES: Record<string, [string, string]> = {
   "/style.css": ["style.css", "text/css; charset=utf-8"],
 };
 
+/**
+ * A simple per-address request limit for a public host (BINTIDE_RATE_LIMIT
+ * requests per minute; off when unset). It protects the indexer key's quota;
+ * on a serverless host each instance counts on its own.
+ */
+export function rateLimiter(perMinute = Number(process.env.BINTIDE_RATE_LIMIT ?? 0)) {
+  const seen = new Map<string, { start: number; n: number }>();
+  return (who: string, now = Date.now()): boolean => {
+    if (!perMinute) return true;
+    const e = seen.get(who);
+    if (!e || now - e.start >= 60_000) {
+      if (seen.size > 10_000) seen.clear();
+      seen.set(who, { start: now, n: 1 });
+      return true;
+    }
+    return ++e.n <= perMinute;
+  };
+}
+
 export function createApiServer(sdk: BinTide, options: { webDir?: string | null; events?: EventHub } = {}): Server {
   const webDir = options.webDir === undefined ? WEB_DIR : options.webDir;
   const events = options.events ?? new EventHub(sdk);
+  const allow = rateLimiter();
   const server = createServer(async (req, res) => {
     const send = (status: number, body: unknown) => {
       res.writeHead(status, {
@@ -65,6 +85,8 @@ export function createApiServer(sdk: BinTide, options: { webDir?: string | null;
     };
     try {
       if (req.method === "OPTIONS") return send(204, {});
+      const who = String(req.headers["x-forwarded-for"] ?? req.socket.remoteAddress ?? "").split(",")[0]!.trim();
+      if (!allow(who)) return send(429, { error: "too many requests: try again in a minute" });
       const url = new URL(req.url ?? "/", "http://localhost");
       if (req.method === "GET" && url.pathname === "/openapi.json") return send(200, openapi());
       if (url.pathname === "/mcp") {

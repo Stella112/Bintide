@@ -64,7 +64,7 @@ What is not solved: no real governance token is designed (tGOV is a TESTNET FIXT
 
 - **Cover prices come from a signed TESTNET FIXTURE feed, not from Pyth.** The Pyth path is written (D-54: the contract reads the update Pyth's own script verifies) and unit-tested, but has never run on chain or parsed a live update: the project's Pyth key is not entitled to ADA/USD. The deploy script uses Pyth only if the key returns that price.
 - The prediction market is a venue for outcome tokens only: no NO token, no outcome resolution, no payouts.
-- The hosted app is a public demo with one Demeter preprod key and no rate limit. Wallet signing in the browser has had no automated test.
+- The hosted app is a public demo with one Demeter preprod key, limited per visitor by `BINTIDE_RATE_LIMIT` requests a minute (each serverless instance counts on its own). Wallet signing in the browser has had no automated test.
 - `npm audit` (13 Dec 2026) reports issues in dependencies of MeshJS and the test runner; they are not upgraded, to keep the pinned versions that were tested.
 - One asset per bin away from the current price, as described; there is no depeg cover demo, since no stable pair is deployed.
 - Open security items are listed in [`docs/SECURITY.md`](docs/SECURITY.md): a very large number of bins above the price could make a reward sweep too big for one transaction; a DAO vote approves a script hash, so holders must check unrecognised options (the SDK flags them); dust bins use up the per-swap bin cap (a swap is never blocked, only split).

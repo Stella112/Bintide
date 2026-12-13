@@ -1,6 +1,6 @@
 {
   "base": "https://bintide-app.vercel.app",
-  "at": "2026-12-13T15:50:28.098Z",
+  "at": "2026-12-13T16:20:05.421Z",
   "tools": 25,
   "results": [
     {
@@ -147,15 +147,15 @@
       "feature": "Checkout quote",
       "request": "GET /checkout/quote",
       "status": 200,
-      "ok": true,
-      "note": ""
+      "ok": false,
+      "note": "the price observation is stale (73 min old): update it first"
     },
     {
       "feature": "Build checkout",
       "request": "POST /build/checkout",
-      "status": 200,
-      "ok": true,
-      "note": ""
+      "status": 422,
+      "ok": false,
+      "note": "the price observation is stale (73 min old): update it first"
     },
     {
       "feature": "Markets: YES odds",
