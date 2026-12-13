@@ -268,6 +268,63 @@ export const routes: Route[] = [
   },
   {
     method: "GET",
+    path: "/unlocks/{pair}",
+    summary: "Token unlock schedules in the library's vesting, beside the buy-side depth",
+    params: [
+      { ...PAIR, in: "path" },
+      { name: "amount", in: "query", required: false, type: "string", description: "Base to plan a sell ladder for." },
+      { name: "rungs", in: "query", required: false, type: "integer", description: "Bins the ladder spreads over (default 3)." },
+    ],
+    returns:
+      "Each schedule holding the pool's base token (claimable, still locked, unlocking in 7 and 30 days), the totals, the base the bids could buy now, and with amount a ladder of sell limit orders. Vesting shows supply; it does not stop selling or promise a price.",
+    handler: async (sdk, input) => {
+      const amount = big(input, "amount", true);
+      const unlocks = await sdk.tokenUnlocks(pair(input));
+      if (amount === undefined) return unlocks;
+      return { ...unlocks, ladder: await sdk.planSellLadder(pair(input), amount, Number(input.rungs ?? 3)) };
+    },
+  },
+  {
+    method: "POST",
+    path: "/build/token-lock",
+    summary: "Build an unsigned vesting lock of the pool's base token",
+    params: [],
+    body: {
+      pair: { description: PAIR.description, type: "string", required: true },
+      amount: { description: "Base token amount to lock.", type: "string", required: true },
+      days: { description: "Days over which it unlocks, linearly from now.", type: "integer", required: true },
+      beneficiary: { description: "Key hash that may claim it (default: the payer's).", type: "string", required: false },
+      ...ADDRESS,
+    },
+    returns: "The unsigned transaction.",
+    handler: async (sdk, input) => {
+      const days = Number(str(input, "days"));
+      if (!Number.isFinite(days) || days <= 0) throw new BadRequest('"days" must be a positive number');
+      const startTime = Date.now();
+      const built = await sdk.buildTokenLock(
+        { pair: pair(input), amount: big(input, "amount")!, startTime, endTime: startTime + Math.round(days * 86_400_000), ...(input.beneficiary ? { beneficiary: input.beneficiary } : {}) },
+        address(input, "address"),
+      );
+      return unsigned(built);
+    },
+  },
+  {
+    method: "POST",
+    path: "/build/token-claim",
+    summary: "Build an unsigned claim of what a vesting schedule has released",
+    params: [],
+    body: {
+      pair: { description: PAIR.description, type: "string", required: true },
+      txHash: { description: "The vesting output's transaction.", type: "string", required: true },
+      outputIndex: { description: "The vesting output's index.", type: "integer", required: true },
+      ...ADDRESS,
+    },
+    returns: "The unsigned transaction. The beneficiary signs it.",
+    handler: async (sdk, input) =>
+      unsigned(await sdk.buildUnlockClaim(pair(input), { txHash: str(input, "txHash"), outputIndex: Number(str(input, "outputIndex")) }, address(input, "address"))),
+  },
+  {
+    method: "GET",
     path: "/positions/{owner}",
     summary: "The positions an address holds",
     params: [{ name: "owner", in: "path", required: true, type: "string", description: "A wallet address (bech32)." }],

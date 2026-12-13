@@ -525,6 +525,213 @@
         }
       }
     },
+    "/unlocks/{pair}": {
+      "get": {
+        "summary": "Token unlock schedules in the library's vesting, beside the buy-side depth",
+        "operationId": "getUnlocksPair",
+        "parameters": [
+          {
+            "name": "pair",
+            "in": "path",
+            "required": true,
+            "description": "The pair as \"<base unit>-<quote unit>\"; ADA is \"lovelace\", a token is its policy id and hex name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "amount",
+            "in": "query",
+            "required": false,
+            "description": "Base to plan a sell ladder for.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rungs",
+            "in": "query",
+            "required": false,
+            "description": "Bins the ladder spreads over (default 3).",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Each schedule holding the pool's base token (claimable, still locked, unlocking in 7 and 30 days), the totals, the base the bids could buy now, and with amount a ladder of sell limit orders. Vesting shows supply; it does not stop selling or promise a price.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/build/token-lock": {
+      "post": {
+        "summary": "Build an unsigned vesting lock of the pool's base token",
+        "operationId": "postBuildToken-lock",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The unsigned transaction.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The quote cannot be filled; the error says why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "pair",
+                  "amount",
+                  "days",
+                  "address"
+                ],
+                "properties": {
+                  "pair": {
+                    "type": "string",
+                    "description": "The pair as \"<base unit>-<quote unit>\"; ADA is \"lovelace\", a token is its policy id and hex name."
+                  },
+                  "amount": {
+                    "type": "string",
+                    "description": "Base token amount to lock."
+                  },
+                  "days": {
+                    "type": "integer",
+                    "description": "Days over which it unlocks, linearly from now."
+                  },
+                  "beneficiary": {
+                    "type": "string",
+                    "description": "Key hash that may claim it (default: the payer's)."
+                  },
+                  "address": {
+                    "type": "string",
+                    "description": "The wallet address that pays and receives the change (bech32)."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/build/token-claim": {
+      "post": {
+        "summary": "Build an unsigned claim of what a vesting schedule has released",
+        "operationId": "postBuildToken-claim",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The unsigned transaction. The beneficiary signs it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The quote cannot be filled; the error says why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "pair",
+                  "txHash",
+                  "outputIndex",
+                  "address"
+                ],
+                "properties": {
+                  "pair": {
+                    "type": "string",
+                    "description": "The pair as \"<base unit>-<quote unit>\"; ADA is \"lovelace\", a token is its policy id and hex name."
+                  },
+                  "txHash": {
+                    "type": "string",
+                    "description": "The vesting output's transaction."
+                  },
+                  "outputIndex": {
+                    "type": "integer",
+                    "description": "The vesting output's index."
+                  },
+                  "address": {
+                    "type": "string",
+                    "description": "The wallet address that pays and receives the change (bech32)."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/positions/{owner}": {
       "get": {
         "summary": "The positions an address holds",

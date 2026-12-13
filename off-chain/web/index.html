@@ -69,6 +69,12 @@
       <p id="depth-largest" class="note"></p>
       <div class="legend"><span class="sw ask"></span> base offered (asks) <span class="sw bid"></span> quote offered (bids) <span class="sw active"></span> active bin</div>
       <table id="depth-table"><thead><tr><th>Bin</th><th>Price</th><th>Base</th><th>Quote</th><th>Side</th></tr></thead><tbody></tbody></table>
+      <div id="unlocks" hidden>
+        <h2>Token unlocks and buy-side depth</h2>
+        <p class="note">Schedules holding this pool's base token in the contracts library's vesting, set beside what the bids could buy now. Vesting shows when supply becomes transferable; it does not stop anyone selling and promises no price.</p>
+        <dl id="unlock-totals" class="kv"></dl>
+        <table id="unlock-table"><thead><tr><th>Locked in total</th><th>Claimable</th><th>Unlocks in 7 days</th><th>In 30 days</th><th>Ends</th></tr></thead><tbody></tbody></table>
+      </div>
       <h2>Live</h2>
       <p class="note">Fills, bin changes, observation updates and cover policy changes, pushed by the server as it sees them on chain (<code>GET /events</code>; webhooks with signed payloads at <code>POST /webhooks</code>).</p>
       <ul id="events" class="events"><li class="muted">Waiting for the next change…</li></ul>

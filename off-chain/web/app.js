@@ -167,7 +167,26 @@ async function loadStats() {
   $("#p-stats-sub").textContent = `built ${s.built} · stale ${s.stale} · rebuilt ${s.rebuilt} · failed ${s.failed} — counted by this API since ${new Date(s.since).toLocaleString()}, not read from the chain`;
 }
 
+// Unlock-aware liquidity: only where the base is a token.
+async function loadUnlocks() {
+  const box = $("#unlocks");
+  box.hidden = state.pool.pair.base.policy === "";
+  if (box.hidden) return;
+  const u = await api(`/unlocks/${state.pool.pairKey}`);
+  const unit = esc(baseL());
+  $("#unlock-totals").innerHTML = `
+    <dt>Claimable now</dt><dd>${fmt(u.claimable)} ${unit}</dd>
+    <dt>Unlocking in 7 days</dt><dd>${fmt(u.unlocksIn7d)} ${unit}</dd>
+    <dt>Unlocking in 30 days</dt><dd>${fmt(u.unlocksIn30d)} ${unit}</dd>
+    <dt>Bids could buy now</dt><dd>${fmt(u.buySideDepth)} ${unit} (before fees)</dd>
+    <dt>Bids against 30 days of supply</dt><dd>${u.depthCoverBps === null ? "nothing coming" : (Number(u.depthCoverBps) / 100).toFixed(1) + "%"}</dd>`;
+  $("#unlock-table tbody").innerHTML = u.schedules
+    .map((x) => `<tr><td>${fmt(x.stillLocked)} ${unit}</td><td>${fmt(x.claimable)}</td><td>${fmt(x.unlocksIn7d)}</td><td>${fmt(x.unlocksIn30d)}</td><td>${new Date(x.endTime).toLocaleDateString()}</td></tr>`)
+    .join("");
+}
+
 async function loadDepth() {
+  loadUnlocks().catch(fail);
   const d = await api(`/depth/${state.pool.pairKey}`);
   const bins = d.bins;
   const val = (b) => Number(BigInt(b.base)) + Number((BigInt(b.quote) * SCALE) / BigInt(b.price)); // in base units

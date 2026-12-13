@@ -166,6 +166,9 @@ async function main() {
   const buy = await market.quoteBuyYes(6_000_000n);
   if (!buy.fillable) throw new Error(`market quote: ${buy.failure}`);
   await send("prediction market: buy YES", await market.buildTrade(buy, address), `6 tUSD for ${fmt(buy.amountOut)} tYES (TESTNET FIXTUREs)`);
+  // D-53: lock 5 tYES for 30 days, so the dashboard has an unlock schedule to show.
+  const lockFrom = Date.now();
+  await send("token unlock schedule", await sdk.buildTokenLock({ pair: yes.pair, amount: 5_000_000n, startTime: lockFrom, endTime: lockFrom + 30 * 86_400_000 }, address), "5 tYES (TESTNET FIXTURE) in the library's vesting");
   const after = await market.probabilityBps();
   steps[steps.length - 1]!.detail += `; probability ${before / 100}% -> ${after / 100}%`;
   save();

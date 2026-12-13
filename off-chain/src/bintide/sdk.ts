@@ -21,10 +21,11 @@ import { chainTime } from "../settings.js";
 import { bitIsSet, depositShares, ladderPrice, PRICE_SCALE, shareName, withdrawAmounts } from "./math.js";
 import { announcements, beaconAddress } from "./discovery.js";
 import { depthGuardParts, GUARD_WINDOW_MS } from "./depth-guard.js";
+import { buySideDepth, scheduleOf, sellLadder, type UnlockSchedule } from "./unlocks.js";
 import { BinTideObservation, type Observation, type ObservationParams } from "./observation.js";
 import { BinTideCover, decodeFeed, DEMO_COVER, type CoverParams, type CoverPoolView, type CoverQuote, type PolicyDatum } from "./cover.js";
 import { addWitnesses, deserializeAddress, deserializeDatum, pubKeyAddress, serializeAddressObj, TxBuilder } from "@meshsdk/core";
-import { lockParts, requiredRemainder, vestingScript, type VestingDatum } from "@contracts-library/meshjs";
+import { claimParts, lockParts, requiredRemainder, vestingScript, type VestingDatum } from "@contracts-library/meshjs";
 import { alertsFor, flatOutput, flatPoolLike, impactBps, planRebalance, type Alert, type AlertLimits, type RebalancePlan } from "./risk.js";
 import {
   amountOf,
@@ -1099,6 +1100,92 @@ export class BinTide {
       maxAgeMs: this.staleAfterMs,
     });
     return this.buildSwap(quote, payer, to, { parts, validFrom: now, maxWindowMs: GUARD_WINDOW_MS });
+  }
+
+  // ------------------------------------------------- token unlocks (D-53)
+
+  private vestingBuilder() {
+    return new TxBuilder({ network: this.options.network, provider: this.options.provider });
+  }
+
+  /** The pool's base token; ADA is not offered (it is not a launch token). */
+  private async baseToken(pair: Pair | string) {
+    const { e, state } = await this.resolve(pair);
+    const base = state.config.base;
+    if (base.policy === "") throw new Error("token unlocks are for a pool whose base is a token, not ADA");
+    return { e, state, base, unit: base.policy + base.name };
+  }
+
+  /**
+   * Lock `amount` of the pool's base token in the contracts library's linear
+   * vesting, released to `beneficiary` (default: the payer) from `startTime`
+   * to `endTime` (UNSIGNED).
+   */
+  async buildTokenLock(args: { pair: Pair | string; amount: bigint; startTime: number; endTime: number; beneficiary?: string }, payer: string): Promise<BuiltTx> {
+    const { e, base } = await this.baseToken(args.pair);
+    if (args.endTime <= args.startTime) throw new Error("the lock must end after it starts");
+    if (args.amount <= 0n) throw new Error("lock a positive amount");
+    const who = args.beneficiary ?? deserializeAddress(payer).pubKeyHash;
+    const datum: VestingDatum = {
+      beneficiary: { kind: "key", hash: who },
+      locker: { kind: "key", hash: who },
+      vesting: [{ policyId: base.policy, assetName: base.name, total: args.amount }],
+      startTime: args.startTime,
+      endTime: args.endTime,
+      recoveryTime: args.endTime + 1,
+    };
+    const networkId = e.pool.address.startsWith("addr_test") ? 0 : 1;
+    return this.vestingBuilder().build(lockParts({ datum, networkId, minUtxoLovelace: 2_000_000n }), { payer });
+  }
+
+  /**
+   * Every vesting schedule holding the pool's base token, with what unlocks in
+   * 7 and 30 days, beside what the bids could buy now.
+   */
+  async tokenUnlocks(pair: Pair | string, now?: number) {
+    const { e, state, base, unit } = await this.baseToken(pair);
+    const t = now ?? (await chainTime(this.options.provider));
+    const address = this.vestingBuilder().scriptAddress(vestingScript());
+    const schedules: UnlockSchedule[] = [];
+    for (const u of await this.options.provider.fetchAddressUTxOs(address, unit)) {
+      if (!u.output.plutusData) continue;
+      try {
+        const d = decodeVesting(u.output.plutusData);
+        const n = scheduleOf(d, base, amountOf(u, unit), t);
+        if (n.total > 0n) schedules.push({ utxo: refOf(u), beneficiary: d.beneficiary.hash, startTime: d.startTime, endTime: d.endTime, ...n });
+      } catch {
+        continue; // not a vesting datum this library wrote
+      }
+    }
+    const sum = (k: "claimable" | "stillLocked" | "unlocksIn7d" | "unlocksIn30d") => schedules.reduce((s, x) => s + x[k], 0n);
+    const depth = buySideDepth(await e.pool.bins(state.config), state.activeIndex);
+    const coming = sum("claimable") + sum("unlocksIn30d");
+    return {
+      asOf: t,
+      schedules,
+      claimable: sum("claimable"),
+      stillLocked: sum("stillLocked"),
+      unlocksIn7d: sum("unlocksIn7d"),
+      unlocksIn30d: sum("unlocksIn30d"),
+      buySideDepth: depth,
+      /** Bids against everything sellable within 30 days; null when nothing is coming. */
+      depthCoverBps: coming > 0n ? (depth * 10_000n) / coming : null,
+    };
+  }
+
+  /** Claim what a schedule has released to the payer (UNSIGNED). */
+  async buildUnlockClaim(pair: Pair | string, utxo: { txHash: string; outputIndex: number }, payer: string): Promise<BuiltTx> {
+    await this.baseToken(pair);
+    const [u] = await this.options.provider.fetchUTxOs(utxo.txHash, utxo.outputIndex);
+    if (!u?.output.plutusData) throw new Error("that vesting output is not on chain");
+    const validFrom = await chainTime(this.options.provider);
+    return this.vestingBuilder().build(claimParts({ vestingUtxo: u, datum: decodeVesting(u.output.plutusData), validFrom }), { payer });
+  }
+
+  /** A ladder of sell limit orders for released tokens; place each with quoteDeposit and buildLimitOrder. */
+  async planSellLadder(pair: Pair | string, amount: bigint, rungs: number) {
+    const { state } = await this.baseToken(pair);
+    return sellLadder(state.config, state.activeIndex, amount, rungs);
   }
 
   // ------------------------------------------------- share locks (D-41)

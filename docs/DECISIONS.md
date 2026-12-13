@@ -290,3 +290,8 @@ Each design decision or ambiguity, with the options, the recommendation, and its
 - **Decision:** the premium weights and the two cover limits moved from the cover script's parameters into the contracts library's Settings record, so changes are delayed like the fee. A share of capital (10% in the demo) is held back: it backs no cover and cannot be withdrawn past the liabilities. A policy runs at most 30 days, one premium each, and every payout streams to its owner over 30 days (below the minimum ADA of a vesting output, the settler tops it up). The preprod Settings delay is 10 minutes.
 - **Why:** the project description asks for delayed premium and limit changes, held-back reserves, monthly premiums and 30-day streaming.
 
+## D-53 Unlock-aware liquidity (13 Dec 2026)
+
+- **Decision:** a small launch-token feature, off chain only, on the contracts library's vesting: lock the pool's base token, show every schedule holding it (claimable, still locked, unlocking in 7 and 30 days) beside what the bids could buy now, claim what has been released, and plan a ladder of sell limit orders. No new contract.
+- **Limits:** vesting shows when supply becomes transferable. It does not stop anyone selling, promises no price, and only counts tokens locked in this vesting script. It is not offered for ADA.
+

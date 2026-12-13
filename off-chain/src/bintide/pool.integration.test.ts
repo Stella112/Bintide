@@ -1611,5 +1611,18 @@ const DEMO_MAX_BINS = 20;
     const refused = { ...again, depth: { ...again.depth!, floor: again.depth!.near + 1n } };
     await expect(registry.buildCheckout(refused, address, address).then(submit)).rejects.toThrow();
     console.log(`[discovery] found ${found[0]!.poolId} from its beacon; floor ${again.depth!.near + 1n} refused`);
+
+    // D-53: half of a one-day token lock is already released; claim it.
+    const yes = (await registry.discoverPools()).find((p) => p.name === "tYES/tUSD")!;
+    const now = await chainTime(provider);
+    await submit(await registry.buildTokenLock({ pair: yes.pair, amount: 1_000_000n, startTime: now - 43_200_000, endTime: now + 43_200_000 }, address));
+    const before = await registry.tokenUnlocks(yes.pair);
+    expect(before.schedules).toHaveLength(1);
+    expect(before.claimable).toBeGreaterThanOrEqual(500_000n);
+    expect(before.claimable + before.stillLocked).toBe(1_000_000n);
+    await submit(await registry.buildUnlockClaim(yes.pair, before.schedules[0]!.utxo, address));
+    const after = await registry.tokenUnlocks(yes.pair);
+    expect(after.stillLocked + after.claimable).toBeLessThan(500_001n);
+    console.log(`[unlocks] claimed ${1_000_000n - after.stillLocked - after.claimable} of 1000000; bids could buy ${after.buySideDepth}`);
   }, 1_800_000);
 });
